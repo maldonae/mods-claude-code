@@ -1,0 +1,11 @@
+{
+  "name": "motion-design",
+  "version": "0.1.0",
+  "description": "Skill de vidéos motion design Remotion pour les réseaux sociaux : musique originale générée par Tone.js (9 thèmes) synchronisée au beat, thème visuel assorti, zones de sécurité par plateforme, export MP4 automatique",
+  "author": { "name": "Eric Maldonado", "url": "https://github.com/maldonae" },
+  "homepage": "https://github.com/maldonae/mods-claude-code/tree/main/plugins/motion-design",
+  "repository": "https://github.com/maldonae/mods-claude-code",
+  "license": "MIT",
+  "keywords": ["skill", "remotion", "vidéo", "motion-design", "tone.js", "musique"],
+  "icon": "./icon.png"
+}

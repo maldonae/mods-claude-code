@@ -1,0 +1,69 @@
+{
+  "brand": {
+    "name": "Nom de la marque",
+    "primaryColor": "#7C3AED",
+    "secondaryColor": "#22D3EE",
+    "accentColor": "#A78BFA",
+    "backgroundColor": "#0B0B0F",
+    "backgroundColor2": "#24124F",
+    "textColor": "#FFFFFF",
+    "mutedTextColor": "#B8C0E0",
+    "logo": "logo.svg",
+    "headingFont": "SpaceGrotesk",
+    "bodyFont": "Inter"
+  },
+  "defaultPlatform": {
+    "primaryPlatform": "linkedin",
+    "secondaryPlatforms": [],
+    "devicePriority": "mobile-first"
+  },
+  "defaultVideo": {
+    "format": "4:5",
+    "resolution": [
+      1080,
+      1350
+    ],
+    "fps": 30,
+    "durationInSeconds": 20
+  },
+  "defaultAudio": {
+    "style": "themed",
+    "bpm": 112.5,
+    "beatsPerBar": 4,
+    "fadeOutBeats": 2,
+    "music": "festif",
+    "ceilingDb": -1
+  },
+  "tone": "Professionnel, énergique, moderne",
+  "defaultScenes": [
+    {
+      "id": "hook",
+      "startOnBeat": 0,
+      "beats": 4,
+      "headline": "TON ÉVÉNEMENT",
+      "animation": "title-reveal",
+      "musicAccent": "kick",
+      "safeZone": "center"
+    },
+    {
+      "id": "visual",
+      "startOnBeat": 4,
+      "beats": 8,
+      "headline": "Une expérience immersive",
+      "animation": "parallax",
+      "musicAccent": "drop",
+      "safeZone": "center"
+    },
+    {
+      "id": "cta",
+      "startOnBeat": 12,
+      "beats": 6,
+      "headline": "Réserve ta date",
+      "callToAction": "Contacte-moi",
+      "animation": "fade-up",
+      "musicAccent": "impact",
+      "safeZone": "above-bottom-ui"
+    }
+  ],
+  "_note": "Valeurs par défaut à reporter dans src/config/video.config.ts. logo est relatif à public/. Après tout changement de scènes, recalcule musicMarkers (ordonnés, finalChordBeat < totalBeats)."
+}

@@ -34,6 +34,12 @@ claude plugin marketplace add maldonae/mods-claude-code
 | <img src="assets/plugins/qa-guardian/qa-guardian-icon.png" alt="" width="96" height="96"> | [**qa-guardian**](plugins/qa-guardian) | Avant chaque `git commit` de Claude : tests, lint, TODO, secrets, fichiers suspects ; bande verte, orange ou rouge, commit bloqué si secret ou test en échec. `/qa --report` écrit `qa-report.md`. | `/plugin install qa-guardian@maldonae-mods` |
 | <img src="assets/plugins/refactor/refactor-icon.png" alt="" width="96" height="96"> | [**refactor**](plugins/refactor) | `/refactor <chemin>` : (pas encore testé) analyse, plan classé par priorité et risque, validé avant toute modification, puis une étape à la fois avec diff et tests ; nettoyages Knip confirmés un par un. `--plan-only` ne modifie rien. | `/plugin install refactor@maldonae-mods` |
 
+## Les skills
+
+| | Skill | Ce qu'il fait | Installation |
+|---|---|---|---|
+| <img src="assets/plugins/motion-design/motion-design-icon.png" alt="" width="96" height="96"> | [**motion-design**](plugins/motion-design) | Vidéos motion design Remotion pour LinkedIn, Instagram, TikTok, YouTube… : musique originale générée par Tone.js (9 thèmes) et synchronisée au beat, thème visuel assorti, zones de sécurité par plateforme, export MP4 automatique. Nécessite Node.js et npm. | `/plugin install motion-design@maldonae-mods` |
+
 Depuis un shell, remplacez `/plugin install` par `claude plugin install` (par exemple `claude plugin install pen@maldonae-mods`). Choisissez la portée **user** pour retrouver le mod dans toutes vos sessions.
 
 Après l'installation, fermez la session Claude Code **et** VS Code, puis rouvrez-les ; si un mod n'apparaît toujours pas, redémarrez complètement le PC.

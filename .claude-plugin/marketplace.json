@@ -1,6 +1,6 @@
 {
   "name": "maldonae-mods",
-  "description": "Mods Claude Code d'Eric Maldonado : bandes au-dessus du prompt pour les suggestions, la progression, la jauge d'usage, l'amélioration de prompt, le passage de relais, le contrôle qualité avant commit et la refactorisation guidée.",
+  "description": "Mods Claude Code d'Eric Maldonado : bandes au-dessus du prompt pour les suggestions, la progression, la jauge d'usage, l'amélioration de prompt, le passage de relais, le contrôle qualité avant commit et la refactorisation guidée ; et un skill de vidéos motion design avec musique générée.",
   "owner": { "name": "Eric Maldonado", "url": "https://github.com/maldonae" },
   "plugins": [
     {
@@ -51,6 +51,13 @@
       "description": "Refactorisation guidée : plan validé avant toute modification, application étape par étape avec tests, nettoyages Knip confirmés un par un.",
       "category": "development",
       "tags": ["mod", "refactorisation", "knip", "tests"]
+    },
+    {
+      "name": "motion-design",
+      "source": "./plugins/motion-design",
+      "description": "Skill : vidéos motion design Remotion pour les réseaux sociaux, musique originale Tone.js synchronisée au beat, zones de sécurité par plateforme, export MP4.",
+      "category": "design",
+      "tags": ["skill", "remotion", "vidéo", "musique"]
     }
   ]
 }
