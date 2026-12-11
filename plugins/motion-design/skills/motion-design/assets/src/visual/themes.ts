@@ -18,6 +18,9 @@ export type HeadingFont =
   | "Exo2"
   | "PressStart2P";
 
+/** Polices disponibles pour la marque (modes "off" et "decor") : celles des thèmes + polices libres courantes. */
+export type BrandFont = HeadingFont | "Inter" | "Outfit" | "Manrope" | "Archivo" | "BebasNeue" | "Montserrat" | "Poppins";
+
 export type DecorKind = "dust" | "snow" | "embers" | "confetti" | "grid" | "strobe" | "stars" | "pixels";
 
 export type VisualTheme = {

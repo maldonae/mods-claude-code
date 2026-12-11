@@ -145,6 +145,7 @@ export const useSceneBeat = (scene: SceneConfig) => {
 };
 
 // Spring déclenché exactement sur un beat local de la scène.
+// (ui.tsx importe : import { type SceneConfig } from "../config/video.config";)
 export const useBeatSpring = (scene: SceneConfig, onBeat: number, damping = 15) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -157,6 +158,7 @@ export const useBeatSpring = (scene: SceneConfig, onBeat: number, damping = 15) 
 
 - `src/timing.ts` est importé par `composition.ts` (audio) ET par les composants (vidéo) : une seule grille.
 - Tous les instants musicaux importants (drop, break, riser, CTA…) sont déclarés une seule fois dans `musicMarkers` (en beats) et lus par l’audio et la vidéo.
+- Dès que les scènes changent (ajout, suppression, durée), recalcule `musicMarkers` : ordonnés (égalités permises), `impactBeat` et `ctaBeat` égaux aux `startOnBeat` des scènes correspondantes, `finalChordBeat < totalBeats`. `composeSoundtrack` refuse des marqueurs incohérents (`assertMusicMarkers`) avec un message qui liste les erreurs.
 - Chaque scène commence sur un temps musical défini par `startOnBeat`.
 - Les transitions de scène tombent sur un kick, un snare, un crash, une basse ou un drop.
 - Les apparitions de texte commencent sur un temps fort ou une croche.
@@ -177,7 +179,7 @@ Toute vidéo doit être pilotée par `src/config/video.config.ts` :
 
 ```ts
 import type { MusicThemeId } from "../audio/themes";
-import { visualThemes, type VisualMode } from "../visual/themes";
+import { visualThemes, type BrandFont, type VisualMode } from "../visual/themes";
 
 // Réponses aux questions de création.
 export const themeConfig: { music: MusicThemeId; visual: VisualMode } = {
@@ -201,6 +203,23 @@ const brandIdentity = {
   backgroundColor2: "#24124F",
   textColor: "#FFFFFF",
   mutedTextColor: "#B8C0E0",
+  // Polices de la marque, utilisées en modes "off" et "decor" (voir BrandFont dans src/visual/themes.ts).
+  headingFont: "SpaceGrotesk" as BrandFont,
+  bodyFont: "Inter" as BrandFont,
+};
+
+export type SceneConfig = {
+  id: string;
+  startOnBeat: number;
+  beats: number;
+  headline: string;
+  subline?: string;
+  items?: string[];
+  callToAction?: string;
+  visual?: string;
+  animation: "fade-in" | "fade-up" | "scale-in" | "slide-left" | "slide-right" | "mask-reveal" | "kinetic-typography" | "parallax" | "beat-zoom" | "title-reveal";
+  musicAccent: "kick" | "snare" | "crash" | "bass" | "drop" | "impact";
+  safeZone: "center" | "above-bottom-ui";
 };
 
 export const videoConfig = {
@@ -225,7 +244,10 @@ export const audioConfig = {
   beatsPerBar: 4,
   fadeOutBeats: 2,
   intensity: 0.75,
-  masterGainDb: 3, // gain avant soft-clip tanh + normalisation -1 dBFS ; au-delà de 6 le son devient agressif
+  masterGainDb: 3, // gain avant soft-clip tanh (saturation) ; au-delà de 6 le son devient agressif
+  // Niveau de sortie : crête finale après normalisation. intensity et masterGainDb ne changent que le mix
+  // et la saturation ; pour baisser la musique (sous une voix off), baisse ceilingDb (ex. -10).
+  ceilingDb: -1,
   sampleRate: 48000,
   output: "public/audio/generated-soundtrack.wav",
 };
@@ -374,7 +396,7 @@ Utilise Tone.js pour générer une bande-son originale, rendue hors ligne dans N
   - Réseaux sociaux : hook musical dès la première seconde.
 - Place un accent sonore sur chaque changement de scène.
 - Termine par un fondu de sortie de 1 à 2 beats.
-- Si une voix off est présente, la musique ne doit pas la masquer (baisse `intensity`, coupe l’arpège sous la voix).
+- Si une voix off est présente, la musique ne doit pas la masquer (baisse `ceilingDb`, par exemple à -10, et coupe l’arpège sous la voix).
 
 ### Règles de dynamisme (obligatoires)
 
@@ -470,9 +492,9 @@ import { composeSoundtrack } from "./composition";
 // Tone.js doit être importé APRÈS le polyfill Web Audio.
 const Tone = await import("tone");
 
-// Saturation douce (tanh) puis normalisation de crête à -1 dBFS : pas d'écrêtage numérique.
+// Saturation douce (tanh) puis normalisation de crête à audioConfig.ceilingDb (défaut -1 dBFS) : pas d'écrêtage numérique.
 function masterChannels(audio: AudioBuffer): Float32Array[] {
-  const ceiling = 10 ** (-1 / 20);
+  const ceiling = 10 ** (audioConfig.ceilingDb / 20);
   const channels = Array.from({ length: audio.numberOfChannels }, (_, c) =>
     Float32Array.from(audio.getChannelData(c), (v) => Math.tanh(v)),
   );

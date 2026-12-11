@@ -35,6 +35,35 @@ const roll = (from: number, to: number, step: number, scale: number, pitch?: str
 const RANK: Record<SectionId, number> = { intro: 0, theme: 1, full: 2, drive: 3, climax: 4 };
 
 /**
+ * Les marqueurs doivent rester ordonnés et tenir dans la vidéo : à recalculer dès que les scènes changent.
+ * Des marqueurs égaux sont permis (ex. riser = break = impact pour supprimer la montée et le break).
+ */
+export function assertMusicMarkers(m: typeof musicMarkers, end: number) {
+  const order: [string, number][] = [
+    ["themeBeat", m.themeBeat],
+    ["fullGrooveBeat", m.fullGrooveBeat],
+    ["bridgeBeat", m.bridgeBeat],
+    ["riserStartBeat", m.riserStartBeat],
+    ["breakBeat", m.breakBeat],
+    ["impactBeat", m.impactBeat],
+    ["ctaBeat", m.ctaBeat],
+    ["finalChordBeat", m.finalChordBeat],
+  ];
+  const errors: string[] = [];
+  if (order[0][1] < 0) errors.push("themeBeat doit être >= 0");
+  for (let i = 1; i < order.length; i++) {
+    if (order[i][1] < order[i - 1][1]) errors.push(`${order[i][0]} (${order[i][1]}) < ${order[i - 1][0]} (${order[i - 1][1]})`);
+  }
+  if (m.finalChordBeat >= end) errors.push(`finalChordBeat (${m.finalChordBeat}) doit être < totalBeats (${end})`);
+  if (m.dropGapBeats < 0 || m.dropGapBeats > m.impactBeat - m.breakBeat) {
+    errors.push(`dropGapBeats (${m.dropGapBeats}) doit être entre 0 et impactBeat - breakBeat (${m.impactBeat - m.breakBeat})`);
+  }
+  if (errors.length > 0) {
+    throw new Error(`musicMarkers incohérents avec les scènes (totalBeats = ${end}) :\n- ${errors.join("\n- ")}`);
+  }
+}
+
+/**
  * Moteur générique : joue le thème musical choisi (`themeConfig.music`) sur la structure
  * commune intro → thème → groove → drive → montée → silence → impact → CTA → accord final.
  */
@@ -43,6 +72,7 @@ export async function composeSoundtrack(Tone: Tone) {
   const { harmony, melody, drums } = theme;
   const m = musicMarkers;
   const end = totalBeats;
+  assertMusicMarkers(m, end);
   const gapStart = m.impactBeat - m.dropGapBeats;
   const gain = audioConfig.intensity * 10 ** (audioConfig.masterGainDb / 20);
   const sceneStarts = scenes.map((s) => s.startOnBeat);
@@ -57,7 +87,7 @@ export async function composeSoundtrack(Tone: Tone) {
   const isGap = (b: number) => within(b, gapStart, m.impactBeat);
   const grooving = (from: SectionId, b: number) => on(from, b) && !isBreak(b) && b < m.finalChordBeat;
   const energy = (b: number) => {
-    if (b < m.themeBeat) return 0.4 + (0.2 * b) / m.themeBeat;
+    if (b < m.themeBeat) return 0.4 + (0.2 * b) / Math.max(m.themeBeat, 1e-6);
     if (b < m.fullGrooveBeat) return 0.6;
     if (b < m.bridgeBeat) return 0.72;
     if (b < m.impactBeat) return 0.8;
@@ -83,7 +113,7 @@ export async function composeSoundtrack(Tone: Tone) {
   ].sort((a, b) => a - b);
   const chords = starts.map((beat, i) => {
     const next = starts[i + 1] ?? end;
-    return { beat, length: (beat < gapStart && next > gapStart ? gapStart : next) - beat, notes: chordAt(beat) };
+    return { beat, length: Math.max(0.01, (beat < gapStart && next > gapStart ? gapStart : next) - beat), notes: chordAt(beat) };
   });
   // Accord étendu sur 3 octaves pour les arpèges.
   const extended = (notes: string[]) => [...notes, ...notes.map((n) => tr(n, 12)), ...notes.map((n) => tr(n, 24))];
@@ -333,7 +363,8 @@ export async function composeSoundtrack(Tone: Tone) {
   if (theme.impact.cymbal) {
     const cymbal = noise("pink", 2.4, -22, new Tone.Filter({ type: "bandpass", frequency: 6000, Q: 0.5 }).connect(hall));
     // Beat 0 : accent doux qui signale le départ (hook).
-    for (const b of [0, m.fullGrooveBeat, m.impactBeat, m.ctaBeat]) {
+    // Synthé monophonique : instants dédoublonnés et triés (des marqueurs peuvent coïncider).
+    for (const b of [...new Set([0, m.fullGrooveBeat, m.impactBeat, m.ctaBeat])].sort((a, b) => a - b)) {
       cymbal.triggerAttackRelease(t(2.5), t(b), b < m.impactBeat ? 0.5 : 1);
     }
   }
@@ -346,6 +377,6 @@ export async function composeSoundtrack(Tone: Tone) {
     }).connect(gate);
     const root = (notes: string[]) => tr(Tone.Frequency(24 + (Tone.Frequency(notes[0]).toMidi() % 12), "midi").toNote(), 0);
     boom.triggerAttackRelease(root(chordAt(m.impactBeat)), t(2), t(m.impactBeat), 1);
-    boom.triggerAttackRelease(root(chordAt(m.ctaBeat)), t(2), t(m.ctaBeat), 0.7);
+    if (m.ctaBeat > m.impactBeat) boom.triggerAttackRelease(root(chordAt(m.ctaBeat)), t(2), t(m.ctaBeat), 0.7);
   }
 }

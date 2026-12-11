@@ -3,10 +3,13 @@
     "name": "Nom de la marque",
     "primaryColor": "#7C3AED",
     "secondaryColor": "#22D3EE",
+    "accentColor": "#A78BFA",
     "backgroundColor": "#0B0B0F",
+    "backgroundColor2": "#24124F",
     "textColor": "#FFFFFF",
-    "logo": "./assets/logo.svg",
-    "headingFont": "Space Grotesk",
+    "mutedTextColor": "#B8C0E0",
+    "logo": "logo.svg",
+    "headingFont": "SpaceGrotesk",
     "bodyFont": "Inter"
   },
   "defaultPlatform": {
@@ -16,25 +19,20 @@
   },
   "defaultVideo": {
     "format": "4:5",
-    "resolution": [1080, 1350],
+    "resolution": [
+      1080,
+      1350
+    ],
     "fps": 30,
     "durationInSeconds": 20
   },
   "defaultAudio": {
-    "style": "electro",
-    "mood": "energetic",
-    "bpm": 126,
-    "key": "A minor",
+    "style": "themed",
+    "bpm": 112.5,
     "beatsPerBar": 4,
     "fadeOutBeats": 2,
-    "tracks": {
-      "kick": true,
-      "bass": true,
-      "pad": true,
-      "arp": true,
-      "percussion": true,
-      "fx": true
-    }
+    "music": "festif",
+    "ceilingDb": -1
   },
   "tone": "Professionnel, énergique, moderne",
   "defaultScenes": [
@@ -43,7 +41,7 @@
       "startOnBeat": 0,
       "beats": 4,
       "headline": "TON ÉVÉNEMENT",
-      "animation": "kinetic-typography",
+      "animation": "title-reveal",
       "musicAccent": "kick",
       "safeZone": "center"
     },
@@ -53,7 +51,7 @@
       "beats": 8,
       "headline": "Une expérience immersive",
       "animation": "parallax",
-      "musicAccent": "bass-drop",
+      "musicAccent": "drop",
       "safeZone": "center"
     },
     {
@@ -66,5 +64,6 @@
       "musicAccent": "impact",
       "safeZone": "above-bottom-ui"
     }
-  ]
+  ],
+  "_note": "Valeurs par défaut à reporter dans src/config/video.config.ts. logo est relatif à public/. Après tout changement de scènes, recalcule musicMarkers (ordonnés, finalChordBeat < totalBeats)."
 }

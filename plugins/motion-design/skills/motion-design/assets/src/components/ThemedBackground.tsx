@@ -143,7 +143,9 @@ export const ThemedBackground = () => {
   return (
     <AbsoluteFill
       style={{
-        background: `radial-gradient(120% 90% at 80% 100%, ${brand.backgroundColor2} 0%, ${brand.backgroundColor} 65%)`,
+        // Aplat de secours si le dégradé est invalide ; backgroundColor2 facultatif.
+        backgroundColor: brand.backgroundColor,
+        backgroundImage: `radial-gradient(120% 90% at 80% 100%, ${brand.backgroundColor2 ?? brand.backgroundColor} 0%, ${brand.backgroundColor} 65%)`,
       }}
     >
       <svg width={W} height={H} style={{ position: "absolute", inset: 0, opacity: 0.8 }}>
