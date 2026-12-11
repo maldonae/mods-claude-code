@@ -1,0 +1,70 @@
+{
+  "brand": {
+    "name": "Nom de la marque",
+    "primaryColor": "#7C3AED",
+    "secondaryColor": "#22D3EE",
+    "backgroundColor": "#0B0B0F",
+    "textColor": "#FFFFFF",
+    "logo": "./assets/logo.svg",
+    "headingFont": "Space Grotesk",
+    "bodyFont": "Inter"
+  },
+  "defaultPlatform": {
+    "primaryPlatform": "linkedin",
+    "secondaryPlatforms": [],
+    "devicePriority": "mobile-first"
+  },
+  "defaultVideo": {
+    "format": "4:5",
+    "resolution": [1080, 1350],
+    "fps": 30,
+    "durationInSeconds": 20
+  },
+  "defaultAudio": {
+    "style": "electro",
+    "mood": "energetic",
+    "bpm": 126,
+    "key": "A minor",
+    "beatsPerBar": 4,
+    "fadeOutBeats": 2,
+    "tracks": {
+      "kick": true,
+      "bass": true,
+      "pad": true,
+      "arp": true,
+      "percussion": true,
+      "fx": true
+    }
+  },
+  "tone": "Professionnel, énergique, moderne",
+  "defaultScenes": [
+    {
+      "id": "hook",
+      "startOnBeat": 0,
+      "beats": 4,
+      "headline": "TON ÉVÉNEMENT",
+      "animation": "kinetic-typography",
+      "musicAccent": "kick",
+      "safeZone": "center"
+    },
+    {
+      "id": "visual",
+      "startOnBeat": 4,
+      "beats": 8,
+      "headline": "Une expérience immersive",
+      "animation": "parallax",
+      "musicAccent": "bass-drop",
+      "safeZone": "center"
+    },
+    {
+      "id": "cta",
+      "startOnBeat": 12,
+      "beats": 6,
+      "headline": "Réserve ta date",
+      "callToAction": "Contacte-moi",
+      "animation": "fade-up",
+      "musicAccent": "impact",
+      "safeZone": "above-bottom-ui"
+    }
+  ]
+}
