@@ -1,0 +1,12 @@
+{
+  "name": "token-ledger",
+  "version": "0.1.0",
+  "description": "Tokens, coût estimé (équivalent API) et activité (reviews, PR, corrections) par session et par projet, historisés en SQLite local",
+  "author": { "name": "Eric Maldonado", "url": "https://github.com/maldonae" },
+  "homepage": "https://github.com/maldonae/mods-claude-code/tree/main/plugins/token-ledger",
+  "repository": "https://github.com/maldonae/mods-claude-code",
+  "license": "MIT",
+  "keywords": ["mod", "tokens", "coûts", "sqlite"],
+  "icon": "./icon.png",
+  "network": { "hosts": ["api.github.com", "gitlab.com"] }
+}

@@ -1,0 +1,307 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Token Ledger — tarifs par modèle
+#
+#   ⚠ FICHIER D'EXEMPLE : À VÉRIFIER ET METTRE À JOUR PAR L'UTILISATEUR.
+#
+# checked_on : jour où TOUS les tarifs ont été relevés sur la page source. À
+# changer seulement après une nouvelle vérification complète.
+# Les prix changent : vérifiez-les avant de vous fier aux totaux.
+#
+# effective_from (OBLIGATOIRE, AAAA-MM-JJ, jour UTC) : date à partir de laquelle
+# le tarif s'applique. Chaque requête est tarifée au tarif en vigueur le jour
+# UTC de son horodatage ; avant la première date, le coût est « inconnu ».
+# Dates ci-dessous : lancement du modèle ou changement de prix, d'après
+# https://platform.claude.com/docs/en/release-notes/overview. « Prix non cité »
+# = la date est documentée, mais pas que le prix valait déjà ce jour-là.
+# Pour un changement de prix, AJOUTEZ une
+# entrée pour le même modèle avec une nouvelle date (l'ancienne reste valable
+# pour les requêtes plus anciennes), puis lancez « token-ledger reprice ».
+#
+# Copie personnelle : ~/.claude/token-ledger/token-ledger.pricing.yaml
+# (à créer vous-même ; elle prend le pas sur ce fichier, même après une mise à jour).
+#
+# Unités : dollars US par million de tokens, 6 décimales au plus.
+# Les nombres sont lus en décimal exact (jamais en flottant) et convertis en
+# micro-dollars ; un tarif à 7 décimales ou plus est refusé.
+#   input           entrée non cachée
+#   output          sortie (réflexion incluse)
+#   cache_write_5m  écriture de cache, durée 5 minutes
+#   cache_write_1h  écriture de cache, durée 1 heure
+#   cache_read      lecture de cache
+# Un tarif explicite par modèle : aucun multiplicateur n'est déduit d'un autre modèle.
+# Options :
+#   match           ids de modèle reconnus (défaut : model) ; un suffixe daté
+#                   « -AAAAMMJJ » et « [1m] » sont acceptés automatiquement
+#   long_context    tarif appliqué quand le prompt d'une requête (entrée + cache
+#                   écrit + cache lu) dépasse above_tokens (entier)
+#   fast            tarif du mode rapide (usage.speed = "fast") ; champs absents
+#                   = tarif standard du même modèle. Les multiplicateurs de cache
+#                   s'appliquent AU PRIX RAPIDE (page officielle : « Prompt caching
+#                   multipliers […] apply on top of fast mode prices ») : donnez
+#                   donc aussi les 3 tarifs de cache du mode rapide
+#   multiplier      (dans fast ou long_context) dérive les champs absents du tarif
+#                   standard du même modèle, en entiers ; refusé si le résultat
+#                   n'est pas exact au micro-dollar
+# Un modèle absent d'ici a un coût « inconnu » (jamais 0) : « token-ledger pricing --check ».
+# ─────────────────────────────────────────────────────────────────────────────
+currency: USD
+checked_on: 2026-12-23
+source: https://platform.claude.com/docs/en/about-claude/pricing
+
+# Écriture de cache sans répartition 5 min / 1 h dans le transcript : tarifée à
+# cette durée (5m ou 1h) et le coût est marqué « approximatif ».
+default_cache_ttl: 5m
+
+models:
+  - model: claude-fable-5-2
+    # Notes de version, November 9, 2026 (lancement)
+    effective_from: 2026-11-09
+    input: 8
+    output: 40
+    cache_write_5m: 10
+    cache_write_1h: 16
+    cache_read: 0.20
+    fast:
+      input: 16
+      output: 80
+      cache_write_5m: 20
+      cache_write_1h: 32
+      cache_read: 0.40
+
+  - model: claude-mythos-5-2
+    # Notes de version, November 9, 2026 (lancement)
+    effective_from: 2026-11-09
+    input: 8
+    output: 40
+    cache_write_5m: 10
+    cache_write_1h: 16
+    cache_read: 0.20
+    fast:
+      input: 16
+      output: 80
+      cache_write_5m: 20
+      cache_write_1h: 32
+      cache_read: 0.40
+
+  - model: claude-fable-5-1
+    # Notes de version, September 1, 2026 (lancement)
+    effective_from: 2026-09-01
+    input: 10
+    output: 50
+    cache_write_5m: 12.50
+    cache_write_1h: 20
+    cache_read: 0.25
+
+  - model: claude-mythos-5-1
+    # Notes de version, September 1, 2026 (lancement)
+    effective_from: 2026-09-01
+    input: 10
+    output: 50
+    cache_write_5m: 12.50
+    cache_write_1h: 20
+    cache_read: 0.25
+
+  - model: claude-fable-5
+    # Notes de version, June 9, 2026 (lancement ; prix non cité dans cette note)
+    effective_from: 2026-06-09
+    input: 10
+    output: 50
+    cache_write_5m: 12.50
+    cache_write_1h: 20
+    cache_read: 1
+
+  - model: claude-mythos-5
+    # Notes de version, June 9, 2026 (lancement ; prix non cité dans cette note)
+    effective_from: 2026-06-09
+    input: 10
+    output: 50
+    cache_write_5m: 12.50
+    cache_write_1h: 20
+    cache_read: 1
+
+  - model: claude-opus-5-6
+    # Notes de version, December 21, 2026 (lancement)
+    effective_from: 2026-12-21
+    input: 4
+    output: 20
+    cache_write_5m: 5
+    cache_write_1h: 8
+    cache_read: 0.20
+    fast:
+      input: 8
+      output: 40
+      cache_write_5m: 10
+      cache_write_1h: 16
+      cache_read: 0.40
+
+  - model: claude-opus-5-5
+    # Notes de version, September 22, 2026 (lancement)
+    effective_from: 2026-09-22
+    input: 4
+    output: 20
+    cache_write_5m: 5
+    cache_write_1h: 8
+    cache_read: 0.20
+    fast:
+      input: 8
+      output: 40
+      cache_write_5m: 10
+      cache_write_1h: 16
+      cache_read: 0.40
+
+  - model: claude-opus-5
+    # Notes de version, July 24, 2026 (lancement)
+    effective_from: 2026-07-24
+    input: 5
+    output: 25
+    cache_write_5m: 6.25
+    cache_write_1h: 10
+    cache_read: 0.50
+    fast:
+      input: 10
+      output: 50
+      cache_write_5m: 12.50
+      cache_write_1h: 20
+      cache_read: 1
+
+  - model: claude-opus-4-8
+    # Notes de version, May 28, 2026 (lancement ; prix non cité dans cette note)
+    effective_from: 2026-05-28
+    input: 5
+    output: 25
+    cache_write_5m: 6.25
+    cache_write_1h: 10
+    cache_read: 0.50
+
+  - model: claude-opus-4-7
+    # Notes de version, April 16, 2026 (lancement)
+    effective_from: 2026-04-16
+    input: 5
+    output: 25
+    cache_write_5m: 6.25
+    cache_write_1h: 10
+    cache_read: 0.50
+
+  - model: claude-opus-4-6
+    # Notes de version, February 5, 2026 (lancement ; prix non cité dans cette note)
+    effective_from: 2026-02-05
+    input: 5
+    output: 25
+    cache_write_5m: 6.25
+    cache_write_1h: 10
+    cache_read: 0.50
+
+  - model: claude-opus-4-5
+    # Notes de version, November 24, 2025 (lancement ; prix non cité dans cette note)
+    effective_from: 2025-11-24
+    input: 5
+    output: 25
+    cache_write_5m: 6.25
+    cache_write_1h: 10
+    cache_read: 0.50
+
+  - model: claude-opus-4-1
+    # Notes de version, August 5, 2025 (lancement ; prix non cité dans cette note)
+    effective_from: 2025-08-05
+    input: 15
+    output: 75
+    cache_write_5m: 18.75
+    cache_write_1h: 30
+    cache_read: 1.50
+
+  - model: claude-opus-4
+    # Notes de version, May 22, 2025 (lancement ; prix non cité dans cette note)
+    effective_from: 2025-05-22
+    input: 15
+    output: 75
+    cache_write_5m: 18.75
+    cache_write_1h: 30
+    cache_read: 1.50
+
+  - model: claude-sonnet-5-6
+    # Notes de version, December 21, 2026 (lancement)
+    effective_from: 2026-12-21
+    input: 2
+    output: 10
+    cache_write_5m: 2.50
+    cache_write_1h: 4
+    cache_read: 0.10
+
+  - model: claude-sonnet-5-5
+    # Notes de version, October 7, 2026 : lecture de cache de 0,20 $ à 0,10 $, autres prix inchangés
+    effective_from: 2026-10-07
+    input: 2
+    output: 10
+    cache_write_5m: 2.50
+    cache_write_1h: 4
+    cache_read: 0.10
+
+  - model: claude-sonnet-5-5
+    # Notes de version, September 28, 2026 (lancement) ; lecture à 0,20 $ jusqu'au 2026-10-06
+    effective_from: 2026-09-28
+    input: 2
+    output: 10
+    cache_write_5m: 2.50
+    cache_write_1h: 4
+    cache_read: 0.20
+
+  - model: claude-sonnet-5
+    # Notes de version, June 30, 2026 (lancement)
+    effective_from: 2026-06-30
+    input: 2
+    output: 10
+    cache_write_5m: 2.50
+    cache_write_1h: 4
+    cache_read: 0.20
+
+  - model: claude-sonnet-4-6
+    # Notes de version, February 17, 2026 (lancement ; prix non cité dans cette note)
+    effective_from: 2026-02-17
+    input: 3
+    output: 15
+    cache_write_5m: 3.75
+    cache_write_1h: 6
+    cache_read: 0.30
+
+  - model: claude-sonnet-4-5
+    # Notes de version, September 29, 2025 (lancement ; prix non cité dans cette note)
+    effective_from: 2025-09-29
+    input: 3
+    output: 15
+    cache_write_5m: 3.75
+    cache_write_1h: 6
+    cache_read: 0.30
+
+  - model: claude-sonnet-4
+    # Notes de version, May 22, 2025 (lancement ; prix non cité dans cette note)
+    effective_from: 2025-05-22
+    input: 3
+    output: 15
+    cache_write_5m: 3.75
+    cache_write_1h: 6
+    cache_read: 0.30
+
+  - model: claude-haiku-5-5
+    # Notes de version, October 7, 2026 (lancement ; prix non cité dans cette note)
+    effective_from: 2026-10-07
+    input: 0.10
+    output: 0.50
+    cache_write_5m: 0.125
+    cache_write_1h: 0.20
+    cache_read: 0.01
+    long_context:
+      above_tokens: 100000
+      input: 0.50
+      output: 2.50
+      cache_write_5m: 0.625
+      cache_write_1h: 1
+      cache_read: 0.05
+
+  - model: claude-haiku-4-5
+    # Notes de version, October 15, 2025 (lancement ; prix non cité dans cette note)
+    effective_from: 2025-10-15
+    input: 1
+    output: 5
+    cache_write_5m: 1.25
+    cache_write_1h: 2
+    cache_read: 0.10

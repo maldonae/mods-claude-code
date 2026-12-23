@@ -1,0 +1,101 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Token Ledger — motifs de détection de l'activité (reviews, PR, corrections)
+#
+# Copie personnelle : ~/.claude/token-ledger/token-ledger.activity.yaml
+# Un motif est une sous-chaîne, insensible à la casse, ou une regex « /…/i ».
+# Après modification : « token-ledger ingest --all --force » recalcule l'historique.
+# Motifs validés sur de vrais transcripts Claude Code (décembre 2026).
+# ─────────────────────────────────────────────────────────────────────────────
+
+pr_create:
+  # Commande Bash qui crée une PR/MR. Un résultat en erreur n'est pas compté.
+  # Claude Code renseigne aussi toolUseResult.gitOperation.pr (action « created ») :
+  # ce signal est pris en compte même si la commande ne correspond à aucun motif.
+  commands:
+    - gh pr create
+    - glab mr create
+    - hub pull-request
+  # Sans URL de PR dans la sortie, ces marqueurs signalent un échec.
+  failure_markers:
+    - already exists
+    - "error:"
+    - "failed"
+    - could not
+    - "GraphQL:"
+    - "pull request create failed"
+
+review:
+  # Outil Skill : nom de la compétence invoquée (ex. « code-review », « code-review:code-review »).
+  skills:
+    - code-review
+    - security-review
+    - /^review$/i
+    - qa-guardian
+  # Outil Agent/Task (subagent_type ou description) et fichiers .meta.json des sous-agents (name, agentType, description).
+  agent_patterns:
+    - code-review
+    - /\breview\b/i
+    - revue
+    - qa-guardian
+    - sonarqube-reviewer
+  # Slash commands tapées par l'utilisateur (nom exact).
+  slash_commands:
+    - /review
+    - /code-review
+    - /code-review:code-review
+    - /security-review
+    - /qa
+  # Commentaires de revue postés sur la plateforme.
+  comment_commands:
+    - gh pr review
+    - gh pr comment
+    - glab mr note
+    - glab mr approve
+
+fix:
+  # Sujet de commit commençant par ces préfixes (Conventional Commits) : « fix: … », « fix(auth)!: … ».
+  commit_prefixes:
+    - fix
+    - hotfix
+    - bugfix
+  # Commit fait après une revue dans la même session.
+  after_review: true
+  # Commit fait après un échec de tests ou de CI dans la même session.
+  after_test_failure: true
+  test_commands:
+    - pnpm test
+    - pnpm quality
+    - npm test
+    - npm run test
+    - yarn test
+    - node --test
+    - vitest
+    - jest
+    - pytest
+    - cargo test
+    - go test
+    - gh pr checks
+    - gh run watch
+
+git:
+  # Commits attribués à Claude (lecture seule de git log).
+  claude_trailers:
+    - "Co-Authored-By: Claude"
+    - "Generated with [Claude Code]"
+    - "Generated with Claude Code"
+  # Fenêtre autour d'une session pour lui rattacher un commit (minutes).
+  session_window_minutes: 10
+
+platform:
+  # Appels gh/glab pour l'état des PR (open/merged/closed) et les reviews reçues.
+  # Désactivé par défaut : aucun appel réseau sans votre accord.
+  enabled: false
+  tool: auto # gh | glab | auto
+
+background:
+  # Import de la session dans un processus détaché, à la fermeture (false : import dans le budget de 1,5 s).
+  # Variable prioritaire : TOKEN_LEDGER_DETACHED_IMPORT=0
+  detached_import: true
+  # Au démarrage d'une session, import en arrière-plan des sessions en retard.
+  # Variable prioritaire : TOKEN_LEDGER_CATCH_UP=0
+  catch_up: true

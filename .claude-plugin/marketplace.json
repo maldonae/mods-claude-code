@@ -58,6 +58,13 @@
       "description": "Skill : vidéos motion design Remotion pour les réseaux sociaux, musique originale Tone.js synchronisée au beat, zones de sécurité par plateforme, export MP4.",
       "category": "design",
       "tags": ["skill", "remotion", "vidéo", "musique"]
+    },
+    {
+      "name": "token-ledger",
+      "source": "./plugins/token-ledger",
+      "description": "Tokens, coût estimé (équivalent API) et activité (reviews, PR, corrections) par session et par projet, historisés dans une base SQLite locale. Nécessite Node.js.",
+      "category": "monitoring",
+      "tags": ["mod", "tokens", "coûts", "sqlite"]
     }
   ]
 }

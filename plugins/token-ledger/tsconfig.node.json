@@ -1,0 +1,21 @@
+{
+  // Contrôle TypeScript de la CLI (cli/), des helpers du mod et des tests Node.
+  // Node ≥ 22.18 exécute ces fichiers directement (types retirés à la volée).
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": false,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "typeRoots": ["../node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["cli/**/*.mts", "tests/**/*.node.mts", "tests/fixtures/*.mts", "hooks/commands.ts"]
+}
