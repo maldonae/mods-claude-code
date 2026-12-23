@@ -11,11 +11,14 @@ pr_create:
   # Commande Bash ou PowerShell qui crée une PR/MR. Un résultat en erreur n'est pas compté.
   # Claude Code renseigne aussi toolUseResult.gitOperation.pr (action « created ») :
   # ce signal est pris en compte même si la commande ne correspond à aucun motif.
+  # Le motif doit être au début d'une commande (« cd x && gh pr create » convient, « grep "gh pr create" »
+  # non). Une regex s'applique à chaque commande, sans le contenu des guillemets. --help, --dry-run et --web ignorés.
   commands:
     - gh pr create
     - glab mr create
     - hub pull-request
   # Sans URL de PR dans la sortie, ces marqueurs signalent un échec.
+  # « pull request … already exists » est toujours un échec, même avec une URL.
   failure_markers:
     - already exists
     - "error:"

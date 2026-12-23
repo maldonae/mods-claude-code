@@ -114,6 +114,26 @@ describe('parsing des transcripts', () => {
     assert.deepEqual(s.commitShas, ['abc1234', 'def5678'])
   })
 
+  test('fausses PR : ni recherche, ni aide, ni PR déjà existante ; sans preuve, confiance « probable »', async () => {
+    const id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const at = path.join(mkdtempSync(path.join(tmp, 'pr-')), `${id}.jsonl`)
+    const steps: [string, string][] = [
+      ['grep -rn "gh pr create" .', 'README.md:3: gh pr create'],
+      ['gh pr create --help', 'Create a pull request on GitHub.'],
+      ['git commit -m "fix: explain gh pr create"', '[main abc1234] fix: explain gh pr create'],
+      ['gh pr create -t x 2>&1 | tail -3', 'a pull request for branch "x" into branch "main" already exists:\nhttps://github.com/acme/demo/pull/12'],
+      ['gh pr create -t vraie | tail -1', 'https://github.com/acme/demo/pull/13'],
+      ['gh pr create -t muette > /dev/null', ''],
+    ]
+    const lines = steps.flatMap(([command, content], n) => [
+      { type: 'assistant', sessionId: id, timestamp: `2026-12-20T09:0${n}:00.000Z`, message: { id: `m${n}`, content: [{ type: 'tool_use', id: `t${n}`, name: 'Bash', input: { command } }] } },
+      { type: 'user', sessionId: id, timestamp: `2026-12-20T09:0${n}:05.000Z`, message: { content: [{ type: 'tool_result', tool_use_id: `t${n}`, content }] } },
+    ])
+    writeFileSync(at, lines.map(o => `${JSON.stringify(o)}\n`).join(''))
+    const s = await parseTranscript(at, prices, cfg)
+    assert.deepEqual(s.events.map(e => [e.type, e.title, e.prNumber, e.confidence]), [['fix', '"fix: explain gh pr create"', null, 'probable'], ['pr', 'vraie', 13, 'certain'], ['pr', 'muette', null, 'probable']])
+  })
+
   test('PR : échec non compté, succès avec numéro, fix, test échoué puis commit, commentaire, merge', async () => {
     const s = await parseTranscript(file(IDS.prs), prices, cfg)
     const prs = s.events.filter(e => e.type === 'pr')

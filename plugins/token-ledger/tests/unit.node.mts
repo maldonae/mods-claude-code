@@ -392,7 +392,43 @@ describe('détecteurs d’activité', () => {
     assert.ok(isPrCreate(cfg, 'glab mr create -t x'))
     assert.ok(!isPrCreate(cfg, 'gh pr view 3'))
   })
+  test('création de PR : seulement si la commande est vraiment lancée', () => {
+    const yes = [
+      'cd "a b" && gh pr create -t x',
+      'URL=$(gh pr create --title "x")',
+      'echo "PR : $(gh pr create -t x)"',
+      'gh pr  create \\\n  --title "gh --help"',
+      'if ! A=1 timeout -k 5 60 gh pr create; then exit 1; fi',
+      '(gh pr create -t x 2>&1) | tail -3',
+      "git commit -F - <<'EOF'\nl'essai\nEOF\ngh pr create",
+      'git push # l\'envoi\ngh pr create',
+      'hub pull-request -h branche',
+    ]
+    for (const c of yes) assert.ok(isPrCreate(cfg, c), c)
+    const no = [
+      'grep -rn "gh pr create" .',
+      "rg 'gh pr create' src",
+      'echo gh pr create',
+      'gh pr create --help',
+      'gh pr create -h',
+      'gh pr create --body "$(cat x)" --dry-run',
+      'gh pr create --web',
+      'git commit -m "docs: explain gh pr create"',
+      "git commit -F - <<'EOF'\ndocs: PR\n\ngh pr create\nEOF",
+      'ls # gh pr create',
+      'gh pr created',
+    ]
+    for (const c of no) assert.ok(!isPrCreate(cfg, c), c)
+    assert.ok(isPrCreate(cfg, '$url = gh pr create `\n --title "x"', 'powershell'))
+    assert.ok(isPrCreate(cfg, 'cd C:\\x\\; gh pr create', 'powershell'))
+    assert.ok(!isPrCreate(cfg, "git commit -m @'\ndocs: x\ngh pr create\n'@", 'powershell'))
+    const custom = { ...cfg, prCreate: [toPattern('/^mon-outil .*--pr/')] }
+    assert.deepEqual([isPrCreate(custom, 'cd x; mon-outil --pr'), isPrCreate(custom, 'echo "mon-outil --pr"')], [true, false])
+  })
   test('succès / échec d’une création de PR', () => {
+    const exists = 'a pull request for branch "x" into branch "main" already exists:\nhttps://github.com/a/b/pull/12\n'
+    assert.deepEqual(prCreateOutcome(cfg, false, exists, null), { ok: false, pr: null })
+    assert.equal(prCreateOutcome(cfg, false, "fatal: a branch named 'x' already exists\nhttps://github.com/a/b/pull/13", null).pr?.number, 13)
     assert.equal(prCreateOutcome(cfg, true, 'https://github.com/a/b/pull/3', null).ok, false)
     assert.deepEqual(prCreateOutcome(cfg, false, 'https://github.com/a/b/pull/3\n', null), { ok: true, pr: { number: 3, url: 'https://github.com/a/b/pull/3', action: null } })
     assert.equal(prCreateOutcome(cfg, false, 'a pull request for branch "x" already exists', null).ok, false)
@@ -444,7 +480,10 @@ describe('détecteurs d’activité', () => {
     const n = 400_000
     const hostile = [`<<A${'\n'.repeat(n)}`, '<<A\n'.repeat(n / 4), `<<${'A'.repeat(n)}`, '['.repeat(n), '[a ('.repeat(n / 4), `[a (${' '.repeat(n)}`]
     const start = performance.now()
+    hostile.push('('.repeat(n), '"$('.repeat(n / 4), "'".repeat(n), 'A=1 '.repeat(n / 4), '@\'\n'.repeat(n / 4), '{ #'.repeat(n / 4))
     for (const s of hostile) {
+      isPrCreate(cfg, `gh pr create;${s}`)
+      isPrCreate(cfg, `${s};gh pr create`, 'powershell')
       commitSubject(s)
       commitShaFromOutput(s, null)
       normalizeModel(s)

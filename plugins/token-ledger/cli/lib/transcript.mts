@@ -354,7 +354,7 @@ export async function parseTranscript(filePath: string, pricing: Pricing, cfg: A
         } else if (shell) {
           const command = str(input['command']) ?? ''
           const base = { ts, seq: seqNow(), branch: out.gitBranch }
-          if (isPrCreate(cfg, command)) pending.set(toolId, { kind: 'pr', title: prTitle(command), ...base })
+          if (isPrCreate(cfg, command, shell)) pending.set(toolId, { kind: 'pr', title: prTitle(command), ...base })
           else if (isReviewComment(cfg, command)) pending.set(toolId, { kind: 'reviewComment', prNumber: prNumberArg(command), ...base })
           else if (isGitCommit(command)) pending.set(toolId, { kind: 'commit', subject: cleanTitle(commitSubject(command, shell)), ...base })
           else if (isTestCommand(cfg, command)) pending.set(toolId, { kind: 'test' })
@@ -407,7 +407,7 @@ export async function parseTranscript(filePath: string, pricing: Pricing, cfg: A
           const pr: PrInfo | null = outcome.pr
           const ref = pr?.number != null ? `pr:#${pr.number}` : pr?.url ? `pr:${pr.url}` : `pr:${out.sessionId}:${toolId}`
           const title = p.kind === 'pr' ? p.title : null
-          addEvent({ type: 'pr', timestamp: p.ts ?? ts, ref, title: title ?? (pr?.number != null ? `#${pr.number}` : null), confidence: 'certain', reqSeq: p.seq, branch: p.branch, prNumber: pr?.number ?? null, prUrl: pr?.url ?? null, commitSha: null })
+          addEvent({ type: 'pr', timestamp: p.ts ?? ts, ref, title: title ?? (pr?.number != null ? `#${pr.number}` : null), confidence: pr ? 'certain' : 'probable', reqSeq: p.seq, branch: p.branch, prNumber: pr?.number ?? null, prUrl: pr?.url ?? null, commitSha: null })
           continue
         }
         if (p.kind === 'reviewComment') {

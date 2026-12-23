@@ -2,12 +2,28 @@
 // et ne gardent que des métadonnées (numéro, URL, titre tronqué).
 import type { ActivityConfig, Pattern } from './config.mts'
 import { cleanRef, cleanTitle } from './sanitize.mts'
+import { simpleCommands, type Shell } from './shell.mts'
 
 export type PrInfo = { number: number | null; url: string | null; action: string | null }
 
 const anyMatch = (patterns: readonly Pattern[], s: string): boolean => patterns.some(p => p.test(s))
 
-export const isPrCreate = (cfg: ActivityConfig, command: string): boolean => anyMatch(cfg.prCreate, command)
+const isRegex = (p: Pattern): boolean => /^\/.+\/[a-z]*$/.test(p.source)
+
+// Aide, essai à blanc ou formulaire ouvert dans le navigateur : aucune PR créée. (-h de hub désigne une branche.)
+function createsNothing(command: string): boolean {
+  const words = command.split(' ')
+  const short = words[0] === 'gh' || words[0] === 'glab'
+  return words.some(w => w === '--help' || w === '--dry-run' || w === '--web' || (short && (w === '-h' || w === '-w')))
+}
+
+// Une des commandes lancées crée-t-elle une PR ? Un motif doit être en début de commande ; une regex
+// s'applique à la commande entière, sans le contenu des guillemets.
+export function isPrCreate(cfg: ActivityConfig, command: string, shell: Shell = 'bash'): boolean {
+  if (!anyMatch(cfg.prCreate, command.replace(/\s+/g, ' ')) && !cfg.prCreate.some(isRegex)) return false // cas courant : rien à découper
+  const starts = (p: Pattern, c: string): boolean => (isRegex(p) ? p.test(c) : `${c.toLowerCase()} `.startsWith(`${p.source.trim().toLowerCase()} `))
+  return simpleCommands(command, shell).some(c => cfg.prCreate.some(p => starts(p, c)) && !createsNothing(c))
+}
 export const isReviewComment = (cfg: ActivityConfig, command: string): boolean => anyMatch(cfg.reviewComments, command)
 export const isTestCommand = (cfg: ActivityConfig, command: string): boolean => anyMatch(cfg.testCommands, command)
 export const isGitCommit = (command: string): boolean => /(^|[\s;&|(])git\s+(-[cC]\s+\S+\s+)*commit\b/.test(command)
@@ -55,8 +71,6 @@ function heredocBody(command: string): string[] | null {
   }
   return null
 }
-
-export type Shell = 'bash' | 'powershell'
 
 // Outil qui lance une commande → son langage ; null pour tout autre outil.
 export const shellOf = (tool: string): Shell | null => (tool === 'Bash' ? 'bash' : tool === 'PowerShell' ? 'powershell' : null)
@@ -123,10 +137,17 @@ export function commitFromGitOp(op: GitOp | null): { sha: string; branch: string
   return { sha: c.sha.toLowerCase(), branch: typeof c.branch === 'string' ? cleanRef(c.branch) : null }
 }
 
-// Une création de PR a-t-elle réussi ? Erreur d'outil = échec ; sinon une URL ou
-// une opération git « created » prouve le succès ; à défaut, les marqueurs d'échec tranchent.
+// « a pull request for branch … already exists: <URL> » : l'URL est celle d'une PR plus ancienne.
+const isExistingPr = (text: string): boolean =>
+  text.split('\n').some(l => {
+    const line = l.toLowerCase()
+    return line.includes('already exists') && (line.includes('pull request') || line.includes('merge request'))
+  })
+
+// Une création de PR a-t-elle réussi ? Erreur d'outil ou PR déjà existante = échec ; sinon une URL ou
+// une opération git « created » prouve le succès ; à défaut, les marqueurs d'échec tranchent (pr : null, sans preuve).
 export function prCreateOutcome(cfg: ActivityConfig, isError: boolean, text: string, op: GitOp | null): { ok: boolean; pr: PrInfo | null } {
-  if (isError) return { ok: false, pr: null }
+  if (isError || isExistingPr(text)) return { ok: false, pr: null }
   const fromOp = prFromGitOp(op)
   if (fromOp && (fromOp.action === 'created' || fromOp.action === null)) return { ok: true, pr: fromOp }
   const fromText = prFromText(text)
