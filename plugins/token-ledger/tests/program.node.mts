@@ -116,6 +116,26 @@ describe('programmes externes', () => {
     assert.deepEqual([read.error, read.commits.map(c => c.subject)], [null, ['fix: commit signé']])
   })
 
+  test('clone partiel piégé (core.sshCommand) : aucun téléchargement, le programme désigné n’est pas lancé', () => {
+    const repo = path.join(tmp, 'clone-piege')
+    const proof = path.join(tmp, 'preuve-ssh')
+    const script = path.join(tmp, 'faux-ssh.sh')
+    mkdirSync(repo)
+    const run = (...args: string[]): string => String(execProgram('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }))
+    run('init', '-q', '-b', 'main')
+    writeFileSync(script, `#!/bin/sh\necho lancé > '${proof.replaceAll('\\', '/')}'\nexit 1\n`)
+    chmodSync(script, 0o755)
+    const settings = { 'core.repositoryformatversion': '1', 'extensions.partialClone': 'origin', 'remote.origin.url': 'ssh://exemple.invalid/x', 'remote.origin.promisor': 'true', 'core.sshCommand': `sh '${script.replaceAll('\\', '/')}'` }
+    for (const [k, v] of Object.entries(settings)) run('config', k, v)
+    writeFileSync(path.join(repo, '.git', 'refs', 'heads', 'main'), `${'1'.repeat(40)}\n`) // commit absent du dépôt
+    assert.throws(() => run('log', '--all', '--format=%H')) // témoin : sans protection, git lance bien le programme
+    assert.equal(existsSync(proof), true)
+    rmSync(proof)
+
+    assert.deepEqual(readGitCommits(repo, null, cfg).commits, [])
+    assert.equal(existsSync(proof), false)
+  })
+
   test('premier dossier valable du PATH retenu, guillemets et dossiers absents tolérés', () => {
     const bin = path.join(tmp, 'bin avec espace')
     plant(bin, 'gh')
