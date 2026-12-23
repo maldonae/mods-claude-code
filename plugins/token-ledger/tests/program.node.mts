@@ -92,6 +92,30 @@ describe('programmes externes', () => {
     for (const name of ['./git', '../git', 'sous/git', '', 'git.exe', path.join(project, 'absent.exe')]) assert.equal(findProgram(name), null, name)
   })
 
+  test('dépôt piégé (log.showSignature, gpg.program) : le programme désigné n’est pas lancé', () => {
+    const repo = path.join(tmp, 'depot-piege')
+    const proof = path.join(tmp, 'preuve-gpg')
+    const script = path.join(tmp, 'faux-gpg.sh')
+    mkdirSync(repo)
+    const run = (args: string[], input?: string): string => String(execProgram('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe', input })).trim()
+    run(['init', '-q', '-b', 'main'])
+    const tree = run(['hash-object', '-t', 'tree', '-w', '--stdin'], '')
+    const who = 'Test <test@example.invalid> 1766000000 +0000'
+    const commit = `tree ${tree}\nauthor ${who}\ncommitter ${who}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\nfix: commit signé\n`
+    run(['update-ref', 'HEAD', run(['hash-object', '-t', 'commit', '-w', '--stdin'], commit)])
+    writeFileSync(script, `#!/bin/sh\necho lancé > '${proof.replaceAll('\\', '/')}'\nexit 1\n`)
+    chmodSync(script, 0o755)
+    run(['config', 'log.showSignature', 'true'])
+    run(['config', 'gpg.program', script.replaceAll('\\', '/')])
+    run(['log', '--format=%H']) // témoin : sans protection, git lance bien le programme
+    assert.equal(existsSync(proof), true)
+    rmSync(proof)
+
+    const read = readGitCommits(repo, null, cfg)
+    assert.equal(existsSync(proof), false)
+    assert.deepEqual([read.error, read.commits.map(c => c.subject)], [null, ['fix: commit signé']])
+  })
+
   test('premier dossier valable du PATH retenu, guillemets et dossiers absents tolérés', () => {
     const bin = path.join(tmp, 'bin avec espace')
     plant(bin, 'gh')

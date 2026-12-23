@@ -36,7 +36,8 @@ export function parseGitLog(raw: string, cfg: ActivityConfig): GitCommit[] {
 }
 
 export function readGitCommits(repo: string, since: string | null, cfg: ActivityConfig, run: Exec = execProgram): { commits: GitCommit[]; error: string | null; missing: boolean } {
-  const args = ['-C', repo, 'log', '--all', '--no-color', `--format=%H${US}%aI${US}%D${US}%s${US}%B${RS}`]
+  // --no-show-signature : sinon log.showSignature et gpg.program du dépôt feraient lancer un programme de son choix.
+  const args = ['-C', repo, 'log', '--all', '--no-color', '--no-show-signature', `--format=%H${US}%aI${US}%D${US}%s${US}%B${RS}`]
   if (since && !Number.isNaN(Date.parse(since))) args.push(`--since=${new Date(Date.parse(since) - 86_400_000).toISOString()}`)
   try {
     const raw = run('git', args, { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
