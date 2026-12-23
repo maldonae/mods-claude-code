@@ -425,6 +425,29 @@ Token Ledger n'ouvre lui-même aucune connexion, y compris pour les tarifs, lus 
 - Un projet renommé ou déplacé apparaît comme un nouveau projet (identifié par son chemin).
 - `git log` ne donne la branche que des commits en tête de branche ; le rattachement se fait alors par horodatage seul.
 
+### Défauts connus de la version 0.1.0
+
+Repérés en relecture, pas encore corrigés.
+
+**PR et commits**
+
+- **Fusion manquée** : si la session qui fusionne une PR est importée avant celle qui l'a créée, l'état reste « inconnu ». `token-ledger ingest --all --force` le corrige en général.
+- **PR de même numéro dans deux dépôts** : créées depuis le même dossier de projet, elles sont confondues ; la dernière importée remplace l'autre.
+- **Fausse PR signalée par Claude Code** : `gitOperation.pr` est repris tel quel. Claude Code peut l'annoncer à tort, par exemple quand une recherche contient `gh pr create` et affiche l'URL d'une PR.
+- **« Commits Claude (git) » surestimé** après un `git commit --amend`, un rebase ou la suppression d'une branche : les anciens commits restent comptés.
+
+**Coûts**
+
+- **Mode rapide sans tarif dédié** : si le modèle n'a pas de bloc `fast` dans le fichier de tarifs, la requête est comptée au tarif standard, sans avertissement. Le coût peut être sous-estimé.
+- **Coût d'une revue « inconnu »** quand l'un de ses sous-agents s'est arrêté avant toute réponse facturée ; la PR liée et la moyenne par revue le sont aussi.
+- **Coût moyen par PR et tableau « Par jour » de `/ledger-project`** : les coûts inconnus y sont ignorés sans être signalés, le montant affiché peut donc être trop bas.
+- **Statusline différente de `/ledger`** : elle garde le premier relevé de chaque message (parfois partiel) et compte les lignes recopiées d'une session reprise. `/ledger` fait référence.
+
+**Imports**
+
+- **`ingest --all` interrompu** : les transcripts déjà lus sont gardés, mais les commits git et le coût des PR ne sont pas calculés, et relancer la commande ne suffit pas. Utilisez `token-ledger ingest --all --force`.
+- **`platform.enabled: true` avec beaucoup de PR** : `gh` ou `glab` est appelé pour chaque PR numérotée, l'une après l'autre, y compris celles déjà fusionnées. Les commandes `/ledger*` peuvent devenir lentes.
+
 ## Tests
 
 ```powershell
