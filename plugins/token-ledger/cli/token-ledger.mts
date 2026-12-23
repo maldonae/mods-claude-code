@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Token Ledger — CLI. Node ≥ 22.18 (TypeScript exécuté nativement, node:sqlite intégré).
 import { writeFileSync } from 'node:fs'
-import path from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { activityPath, dbPath, loadActivity, loadPricing, pricingPath, projectsDir, stalePricingNotice } from './lib/config.mts'
 import { openDb, syncPricing, type DB } from './lib/db.mts'
+import { isEntryPoint } from './lib/entry.mts'
 import { DISCLAIMER, fmtUsd, withDisclaimer } from './lib/format.mts'
 import { filesForSession, ingestFiles, ingestGit, ingestPlatform, listTranscripts, recomputeProject, reprice } from './lib/ingest.mts'
 import { confirm, install, uninstall } from './lib/install.mts'
@@ -298,9 +298,7 @@ export async function main(argv: string[], out: (s: string) => void = s => proce
   }
 }
 
-
-const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === import.meta.filename
-if (isMain) {
+if (isEntryPoint(import.meta.filename)) {
   main(process.argv.slice(2)).then(
     code => process.exit(code),
     (e: unknown) => {

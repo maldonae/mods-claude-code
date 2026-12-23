@@ -1,7 +1,7 @@
 // Statusline (lecture incrémentale) et hook SessionEnd (silencieux, code retour 0).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -54,6 +54,22 @@ describe('statusline', () => {
 })
 
 describe('scripts', () => {
+  test('mod derrière un lien ou une jonction : CLI et statusline répondent comme par le chemin réel', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-lien-'))
+    const link = path.join(home, 'mod')
+    try {
+      symlinkSync(ROOT, link, 'junction')
+      const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'l.db') }
+      const run = (root: string, script: string, ...args: string[]): string => spawnSync(process.execPath, [path.join(root, 'cli', script), ...args], { input: '{}', env, encoding: 'utf8' }).stdout
+      assert.match(run(link, 'token-ledger.mts', 'help'), /^token-ledger — tokens/)
+      const direct = run(ROOT, 'statusline.mts')
+      assert.notEqual(direct, '')
+      assert.equal(run(link, 'statusline.mts'), direct)
+    } finally {
+      rmSync(link, { force: true }) // le lien seul, jamais sa cible
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
   test('hook : entrée invalide → code 0, erreur journalisée', () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-hook-'))
     try {

@@ -9,6 +9,7 @@ import path from 'node:path'
 
 import { dbPath, ledgerHome, loadPricing } from './lib/config.mts'
 import { openDb, recordStatuslineCost } from './lib/db.mts'
+import { isEntryPoint } from './lib/entry.mts'
 import { fmtCost, fmtTokens, fmtUsd } from './lib/format.mts'
 import { usdToMicro } from './lib/money.mts'
 import { requestCost, totalTokens, utcDay, type Pricing } from './lib/pricing.mts'
@@ -138,6 +139,6 @@ async function run(): Promise<void> {
   process.stdout.write(render(state, clientCost))
 }
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === import.meta.filename) {
+if (isEntryPoint(import.meta.filename)) {
   run().catch(() => process.stdout.write('token-ledger : indisponible'))
 }
