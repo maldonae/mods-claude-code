@@ -194,6 +194,10 @@ function store(db: DB, s: ParsedSession): number {
 
   // Événements : ceux de cette session sont remplacés en bloc (relance = même résultat).
   db.prepare("DELETE FROM activity_events WHERE session_id = ? AND source = 'transcript'").run(s.sessionId)
+  // PR que cette session n'annonce plus (motif corrigé, fausse détection) : retirées ; les autres gardent leur état.
+  const prRefs = new Set(s.events.filter(e => e.type === 'pr').map(e => e.ref))
+  const oldPrs = db.prepare('SELECT ref FROM pull_requests WHERE project_id = ? AND created_session_id = ?').all(projectId, s.sessionId) as { ref: string }[]
+  for (const { ref } of oldPrs) if (!prRefs.has(ref)) db.prepare('DELETE FROM pull_requests WHERE project_id = ? AND ref = ?').run(projectId, ref)
   const costs = attribute(s.events, s.requests.map(reqLite))
   const insEvent = db.prepare(
     `INSERT INTO activity_events(session_id, project_id, type, timestamp, ref, title, source, confidence, tokens_attributed, cost_attributed_micro_usd, own_tokens, own_cost_micro_usd, own_cost_approx, cost_approx, req_seq, branch, pr_number, commit_sha)

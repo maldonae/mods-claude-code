@@ -7,7 +7,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { after, before, describe, test } from 'node:test'
 
-import { loadActivity, loadPricing } from '../cli/lib/config.mts'
+import { loadActivity, loadPricing, toPattern } from '../cli/lib/config.mts'
 import { openDb, SCHEMA_VERSION, type DB } from '../cli/lib/db.mts'
 import { DISCLAIMER } from '../cli/lib/format.mts'
 import { ingestFiles, ingestGit, recomputeProject } from '../cli/lib/ingest.mts'
@@ -603,6 +603,24 @@ describe('relevé de Claude Code (client_usage)', () => {
     other.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
     other.close()
     assert.throws(() => openDb(f), /base au schéma 1, attendu 3/)
+  })
+})
+
+describe('motif de PR corrigé', () => {
+  test('ingest --force retire les fausses PR et garde les vraies, avec leur état', async () => {
+    const db = openDb(':memory:')
+    try {
+      const refs = (): string[] => (db.prepare('SELECT ref, state FROM pull_requests ORDER BY ref').all() as { ref: string; state: string }[]).map(r => `${r.ref} ${r.state}`)
+      const tooBroad = { ...cfg, prCreate: [...cfg.prCreate, toPattern('/^git commit/')] }
+      await ingestFiles(db, [file(IDS.prs)], prices, tooBroad)
+      const pid = (db.prepare('SELECT project_id FROM sessions').get() as { project_id: number }).project_id
+      db.prepare("INSERT INTO pull_requests(project_id, ref, created_session_id) VALUES (?, 'pr:#9', 'autre-session')").run(pid)
+      assert.ok(refs().some(r => r.includes(IDS.prs)), 'témoin : le motif trop large crée de fausses PR')
+      await ingestFiles(db, [file(IDS.prs)], prices, cfg, { force: true })
+      assert.deepEqual(refs(), ['pr:#142 merged', 'pr:#9 unknown'])
+    } finally {
+      db.close()
+    }
   })
 })
 
