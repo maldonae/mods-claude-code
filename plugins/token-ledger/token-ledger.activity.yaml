@@ -8,7 +8,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 pr_create:
-  # Commande Bash qui crée une PR/MR. Un résultat en erreur n'est pas compté.
+  # Commande Bash ou PowerShell qui crée une PR/MR. Un résultat en erreur n'est pas compté.
   # Claude Code renseigne aussi toolUseResult.gitOperation.pr (action « created ») :
   # ce signal est pris en compte même si la commande ne correspond à aucun motif.
   commands:

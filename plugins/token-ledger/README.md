@@ -341,7 +341,7 @@ Chaque événement a une **confiance** : `certain` (vu dans un appel d'outil ou 
 
 | Événement | Signal | Confiance |
 | --- | --- | --- |
-| **PR créée** | appel Bash `gh pr create` / `glab mr create` (motifs configurables) dont le résultat n'est pas en erreur ; numéro et URL lus dans `toolUseResult.gitOperation.pr` ou dans la sortie. Une création échouée (erreur, « already exists »…) n'est pas comptée. Un `gitOperation.pr` « created » compte même si la commande n'est pas reconnue. | certain |
+| **PR créée** | appel Bash ou PowerShell `gh pr create` / `glab mr create` (motifs configurables) dont le résultat n'est pas en erreur ; numéro et URL lus dans `toolUseResult.gitOperation.pr` ou dans la sortie. Une création échouée (erreur, « already exists »…) n'est pas comptée. Un `gitOperation.pr` « created » compte même si la commande n'est pas reconnue. | certain |
 | **Code review** | outil `Skill` (`code-review`…), outil `Agent`/`Task` dont le type ou la description correspond, slash command `/code-review`, `gh pr review`/`gh pr comment` réussis. Une seule revue par tour (`/code-review` puis son Skill = 1). | certain |
 | **Correction** | commit réussi (sha lu dans `gitOperation.commit`, `[branche sha]` ou `git log --oneline`) dont le sujet commence par `fix`, `hotfix`, `bugfix`, **ou** commit fait après une revue ou après un échec de tests/CI dans la même session ; commits git portant le trailer Claude et un préfixe `fix` absents des transcripts. | probable |
 | **PR mergée** | `gitOperation.pr` « merged » (ex. `gh pr merge`), ou l'état lu par `gh`/`glab` si la plateforme est activée. | certain |

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 
 import { cliArgs } from '../hooks/commands.ts'
-import { commitSubject, hasClaudeTrailer, isFixSubject, isGitCommit, isPrCreate, isReviewAgent, isReviewSkill, isReviewSlash, optionValue, prCreateOutcome, prFromText, prNumberArg } from '../cli/lib/activity.mts'
+import { commitSubject, hasClaudeTrailer, isFixSubject, isGitCommit, isPrCreate, isReviewAgent, isReviewSkill, isReviewSlash, optionValue, prCreateOutcome, prFromText, prNumberArg, shellOf } from '../cli/lib/activity.mts'
 import { loadActivity, loadPricing, MOD_ROOT, parseActivity, toPattern } from '../cli/lib/config.mts'
 import { fmtCost, fmtDuration, fmtTokens, fmtUsd, table } from '../cli/lib/format.mts'
 import { attribute } from '../cli/lib/ingest.mts'
@@ -433,6 +433,12 @@ describe('détecteurs d’activité', () => {
     assert.equal(commitSubject('cat <<EOF\nEOFX n’est pas la fin\nEOF'), 'EOFX n’est pas la fin')
     assert.equal(commitSubject('git commit -m "fix: c" # <<EOF\njamais fermé'), 'fix: c')
     assert.equal(commitSubject('cat <<A\nun\nA\ncat <<B\ndeux\nB'), 'un')
+  })
+  test('PowerShell : sujet lu dans une here-string ou après -m', () => {
+    assert.equal(commitSubject("git commit -m @'\r\nfix: a\r\n\r\ncorps\r\n'@\r\ngit log --oneline -1", 'powershell'), 'fix: a')
+    assert.equal(commitSubject('@"\nfix: b\n"@ | git commit -F -', 'powershell'), 'fix: b')
+    assert.equal(commitSubject('git add . ; git commit -m "fix: c"', 'powershell'), 'fix: c')
+    assert.deepEqual(['Bash', 'PowerShell', 'Read'].map(shellOf), ['bash', 'powershell', null])
   })
   test('temps linéaire sur un texte hostile de 400 000 caractères', () => {
     const n = 400_000

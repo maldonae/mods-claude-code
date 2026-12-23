@@ -23,6 +23,7 @@ import {
   prNumberArg,
   prTitle,
   type PrInfo,
+  shellOf,
 } from './activity.mts'
 import type { ActivityConfig } from './config.mts'
 import { usdToMicro } from './money.mts'
@@ -342,6 +343,7 @@ export async function parseTranscript(filePath: string, pricing: Pricing, cfg: A
         const name = str(c['name'])
         const input = isObj(c['input']) ? c['input'] : {}
         if (!toolId || !name) continue
+        const shell = shellOf(name)
         if (name === 'Skill') {
           const skill = str(input['skill']) ?? ''
           if (isReviewSkill(cfg, skill)) addReview(`review:${out.sessionId}:${toolId}`, cleanTitle(`skill ${skill}`), ts, out.gitBranch)
@@ -349,12 +351,12 @@ export async function parseTranscript(filePath: string, pricing: Pricing, cfg: A
           const sub = str(input['subagent_type']) ?? ''
           const desc = str(input['description']) ?? ''
           if (isReviewAgent(cfg, sub, desc)) addReview(`review:${out.sessionId}:${toolId}`, cleanTitle(`sous-agent ${sub}${desc ? ` : ${desc}` : ''}`), ts, out.gitBranch)
-        } else if (name === 'Bash') {
+        } else if (shell) {
           const command = str(input['command']) ?? ''
           const base = { ts, seq: seqNow(), branch: out.gitBranch }
           if (isPrCreate(cfg, command)) pending.set(toolId, { kind: 'pr', title: prTitle(command), ...base })
           else if (isReviewComment(cfg, command)) pending.set(toolId, { kind: 'reviewComment', prNumber: prNumberArg(command), ...base })
-          else if (isGitCommit(command)) pending.set(toolId, { kind: 'commit', subject: cleanTitle(commitSubject(command)), ...base })
+          else if (isGitCommit(command)) pending.set(toolId, { kind: 'commit', subject: cleanTitle(commitSubject(command, shell)), ...base })
           else if (isTestCommand(cfg, command)) pending.set(toolId, { kind: 'test' })
           else pending.set(toolId, { kind: 'other', ...base })
         }

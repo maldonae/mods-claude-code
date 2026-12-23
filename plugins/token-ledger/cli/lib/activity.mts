@@ -56,9 +56,25 @@ function heredocBody(command: string): string[] | null {
   return null
 }
 
-// Sujet d'un commit à partir de la commande : heredoc (cat <<'EOF') ou -m "…".
-export function commitSubject(command: string): string | null {
-  const first = heredocBody(command)?.map(l => l.trim()).find(l => l !== '')
+export type Shell = 'bash' | 'powershell'
+
+// Outil qui lance une commande → son langage ; null pour tout autre outil.
+export const shellOf = (tool: string): Shell | null => (tool === 'Bash' ? 'bash' : tool === 'PowerShell' ? 'powershell' : null)
+
+// Corps de la première here-string PowerShell fermée : @' ou @" en fin de ligne, fermée par '@ ou "@ en début de ligne.
+function hereStringBody(command: string): string[] | null {
+  const lines = command.split('\n')
+  const start = lines.findIndex(l => /@['"]$/.test(l.trimEnd()))
+  if (start < 0) return null
+  const close = `${lines[start]?.trimEnd().at(-1) ?? ''}@`
+  const end = lines.findIndex((l, i) => i > start && l.startsWith(close))
+  return end < 0 ? null : lines.slice(start + 1, end)
+}
+
+// Sujet d'un commit à partir de la commande : heredoc (cat <<'EOF'), here-string PowerShell ou -m "…".
+export function commitSubject(command: string, shell: Shell = 'bash'): string | null {
+  const body = shell === 'powershell' ? hereStringBody(command) : heredocBody(command)
+  const first = body?.map(l => l.trim()).find(l => l !== '')
   if (first) return first
   const m = optionValue(command, ['-m', '--message']) ?? optionValue(command, ['-am', '-asm', '-sam'])
   if (m) return m.split(/\\n|\n/)[0]?.trim() || null

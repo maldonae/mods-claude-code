@@ -94,6 +94,26 @@ describe('parsing des transcripts', () => {
     assert.equal(fixes[0]?.confidence, 'probable')
   })
 
+  test('outil PowerShell : PR, commit fix et échec de tests détectés comme avec Bash', async () => {
+    const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const at = path.join(mkdtempSync(path.join(tmp, 'ps-')), `${id}.jsonl`)
+    const step = (n: number, command: string, result: string, isError = false): string =>
+      [
+        { type: 'assistant', sessionId: id, timestamp: `2026-12-20T09:0${n}:00.000Z`, message: { id: `m${n}`, content: [{ type: 'tool_use', id: `t${n}`, name: 'PowerShell', input: { command } }] } },
+        { type: 'user', sessionId: id, timestamp: `2026-12-20T09:0${n}:05.000Z`, message: { content: [{ type: 'tool_result', tool_use_id: `t${n}`, content: result, is_error: isError }] } },
+      ].map(o => `${JSON.stringify(o)}\n`).join('')
+    writeFileSync(
+      at,
+      step(1, "git commit -m @'\r\nfix: a\r\n'@", '[feat/x abc1234] fix: a') +
+        step(2, 'gh pr create --title "feat: x"', 'https://github.com/acme/demo/pull/7') +
+        step(3, 'pnpm test', '1 failed', true) +
+        step(4, 'git commit -m "chore: b"', '[feat/x def5678] chore: b'),
+    )
+    const s = await parseTranscript(at, prices, cfg)
+    assert.deepEqual(s.events.map(e => [e.type, e.title, e.prNumber]), [['fix', '"fix: a"', null], ['pr', 'feat: x', 7], ['fix', '"chore: b"', null]])
+    assert.deepEqual(s.commitShas, ['abc1234', 'def5678'])
+  })
+
   test('PR : échec non compté, succès avec numéro, fix, test échoué puis commit, commentaire, merge', async () => {
     const s = await parseTranscript(file(IDS.prs), prices, cfg)
     const prs = s.events.filter(e => e.type === 'pr')
