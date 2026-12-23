@@ -4,15 +4,32 @@ import { cliArgs, describe, type LedgerCommand } from './commands'
 
 // Le cœur est la CLI Node (cli/token-ledger.mts) : le mod la lance sans shell.
 // code : code de sortie, ou null si le processus n'a pas abouti (Node absent, délai dépassé).
-async function node($: EngineInterface, script: 'token-ledger.mts' | 'launch.mts', args: readonly string[], timeoutMs: number): Promise<{ code: number | null; text: string }> {
+type NodeRun = { code: number | null; text: string; isTimedOut?: boolean }
+
+const now = async ($: EngineInterface): Promise<number | null> => {
+  try {
+    return await $.clock.now()
+  } catch {
+    return null
+  }
+}
+
+async function node($: EngineInterface, script: 'token-ledger.mts' | 'launch.mts', args: readonly string[], timeoutMs: number): Promise<NodeRun> {
+  const start = await now($)
   try {
     const r = await $.process.run(['node', `${$.plugin.root}/cli/${script}`, ...args], { timeoutMs })
     const text = (r.stdout.trim() || r.stderr.trim()).replace(/\(node:\d+\) ExperimentalWarning[^\n]*\n?/g, '').replace(/\(Use `node --trace-warnings[^\n]*\n?/g, '')
     return { code: r.exitCode, text }
   } catch (e) {
+    // Le moteur rejette aussi un processus arrêté pour délai dépassé : Node n'est alors pas en cause.
+    const end = await now($)
+    if (start !== null && end !== null && end - start >= timeoutMs) return { code: null, text: `délai de ${Math.round(timeoutMs / 1000)} s dépassé`, isTimedOut: true }
     return { code: null, text: `token-ledger indisponible : ${e instanceof Error ? e.message : String(e)} (Node ≥ 22.18 requis dans le PATH)` }
   }
 }
+
+// Première lecture d'un gros transcript modifié : jusqu'à 106 s mesurées (voir README). Le moteur accepte 10 min au plus.
+const IMPORT_TIMEOUT_MS = 300_000
 
 const cli = ($: EngineInterface, args: readonly string[], timeoutMs = 60_000): ReturnType<typeof node> => node($, 'token-ledger.mts', args, timeoutMs)
 
@@ -21,9 +38,9 @@ const NOT_RECORDED = 3
 
 // La CLI journalise ses échecs (--log-errors). Si elle n'a pas démarré (Node absent ou trop ancien),
 // le mod écrit la ligne lui-même : code d'erreur seulement, jamais la sortie du processus.
-async function logNotStarted($: EngineInterface, sessionId: string, r: { code: number | null; text: string }): Promise<void> {
+async function logNotStarted($: EngineInterface, sessionId: string, r: NodeRun): Promise<void> {
   if (r.code === 0 || r.code === NOT_RECORDED || r.text.startsWith('token-ledger : ')) return
-  const cause = r.code === null ? `Node non démarré ou arrêté avant la fin (${/\bE[A-Z]{3,}\b/.exec(r.text)?.[0] ?? 'sans code'})` : `CLI non démarrée, code ${r.code} (Node ≥ 22.18 requis)`
+  const cause = r.isTimedOut ? r.text : r.code === null ? `Node non démarré ou arrêté avant la fin (${/\bE[A-Z]{3,}\b/.exec(r.text)?.[0] ?? 'sans code'})` : `CLI non démarrée, code ${r.code} (Node ≥ 22.18 requis)`
   try {
     const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.claude`
     const file = `${(await $.env.get('TOKEN_LEDGER_HOME')) || `${config}/token-ledger`}/token-ledger.log`
@@ -45,12 +62,12 @@ async function ingestCurrent($: EngineInterface, showInterrupted: boolean): Prom
   const args = ['ingest', '--session', id, '--quiet', '--log-errors']
   if (showInterrupted) args.push('--show-interrupted')
   if (transcriptPath) args.push('--transcript', transcriptPath)
-  const r = await cli($, args)
+  const r = await cli($, args, IMPORT_TIMEOUT_MS)
   await logNotStarted($, id, r)
   const done = r.code === 0 || r.code === NOT_RECORDED
   return {
     recorded: r.code !== NOT_RECORDED,
-    warning: done ? null : r.text,
+    warning: done ? null : r.isTimedOut ? `${r.text}, chiffres du dernier import. Relancez la commande.` : r.text,
     interrupted: done ? r.text.split(/\r?\n/).filter(l => l.startsWith('⚠ Import interrompu')) : [],
   }
 }

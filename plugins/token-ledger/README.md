@@ -231,7 +231,7 @@ Pour les mods, les types fournis par Claude Code disent la même chose : une seu
 
 Mesures indicatives sur un gros transcript (environ 30 Mo et une centaine de sous-agents, copie et base temporaires) : 0,5 s si rien n'a changé, 0,7 à 0,9 s si seul le transcript principal a changé, 2,3 à 3,6 s pour tout importer. Ces durées supposent des fichiers **déjà lus une fois** depuis leur dernière modification.
 
-**Première lecture d'un gros transcript modifié : jusqu'à 106 s** sur le poste de développement (Windows), sans aucun code de Token Ledger (simple `readFileSync`), y compris après l'ajout d'une seule ligne ; la lecture suivante prend 10 ms. L'attente croît avec la taille (3 Mo : 1,2 s ; 8 Mo : 22 s ; 30 Mo : 106 s) et n'existe pas pour un fichier aléatoire de même taille (30 ms) : ce n'est donc pas le disque. Cause probable, non prouvée : l'analyse du contenu par l'antivirus. C'est la raison de l'import détaché.
+**Première lecture d'un gros transcript modifié : jusqu'à 106 s** sur le poste de développement (Windows), sans aucun code de Token Ledger (simple `readFileSync`), y compris après l'ajout d'une seule ligne ; la lecture suivante prend 10 ms. L'attente croît avec la taille (3 Mo : 1,2 s ; 8 Mo : 22 s ; 30 Mo : 106 s) et n'existe pas pour un fichier aléatoire de même taille (30 ms) : ce n'est donc pas le disque. Cause probable, non prouvée : l'analyse du contenu par l'antivirus. C'est la raison de l'import détaché. Les commandes `/ledger*` importent d'abord la session courante et attendent jusqu'à **5 min** ; au-delà, elles affichent les chiffres du dernier import et le signalent.
 
 ### Journal des échecs
 

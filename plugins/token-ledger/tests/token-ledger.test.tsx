@@ -77,6 +77,34 @@ test('/ledger, vrai échec : ⚠ conservé, journalisé par la CLI et non par le
   expect(written).toEqual([])
 })
 
+test('import lent : 5 min accordées ; délai dépassé annoncé comme tel, sans accuser Node', async ($, on) => {
+  const written: string[] = []
+  const timeouts: (number | undefined)[] = []
+  let clock = 0
+  on('session.id', () => ({ value: SESSION }))
+  on('session.info', () => ({ value: { transcriptPath: '' } as never }))
+  on('env.get', (_, e) => ({ value: (e.name === 'TOKEN_LEDGER_HOME' ? '/faux-dossier' : undefined) as never }))
+  on('clock.now', () => ({ value: clock }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.write', (_, e) => {
+    written.push(JSON.stringify(e))
+    return { value: { isSet: true, version: 1 } as never }
+  })
+  on('process.run', (_, e) => {
+    if (e.argv[2] !== 'ingest') return ran(0, `sortie ${e.argv[2]}`)
+    timeouts.push(e.init?.timeoutMs)
+    clock += e.init?.timeoutMs ?? 0
+    throw new Error('processus arrêté')
+  })
+
+  const r = await $.command.run(command('ledger-prs'))
+
+  expect(timeouts).toEqual([300_000])
+  expect(r.text).toBe('⚠ Import incomplet : délai de 300 s dépassé, chiffres du dernier import. Relancez la commande.\n\nsortie prs')
+  expect(written.length).toBe(1)
+  expect(written[0]).toContain('délai de 300 s dépassé')
+})
+
 test('Node absent (faux chemin d’exécutable) : message clair, ligne ajoutée au journal sans l’effacer', async ($, on) => {
   const written: { path: string; text: string }[] = []
   on('session.id', () => ({ value: SESSION }))
