@@ -333,7 +333,20 @@ models:
 
 ## Configurer les motifs d'activité
 
-`~/.claude/token-ledger/token-ledger.activity.yaml` : un motif est une sous-chaîne (insensible à la casse) ou une regex `/…/i`. Rubriques `pr_create`, `review`, `fix`, `git`, `platform` (voir les commentaires du fichier). Après modification : `token-ledger ingest --all --force`.
+`~/.claude/token-ledger/token-ledger.activity.yaml` : rubriques `pr_create`, `review`, `fix`, `git`, `platform` (voir les commentaires du fichier). Après modification : `token-ledger ingest --all --force`.
+
+Un motif est un texte, insensible à la casse, ou une regex `/…/i`. En général, un texte est cherché n'importe où (sous-chaîne). Trois rubriques sont plus strictes : `slash_commands` (nom exact), `commit_prefixes` (début du sujet) et `pr_create.commands`.
+
+**Motifs de `pr_create.commands`** : un texte n'est pas une sous-chaîne. Il doit reprendre la commande telle qu'elle est lancée, **depuis son premier mot** ; seule la suite (options, titre…) est libre. Une regex est cherchée dans toute la commande, sans le contenu des guillemets.
+
+| Motif | `gh pr create --fill` | `gh -R org/depot pr create --fill` |
+| --- | --- | --- |
+| `gh pr create` | reconnue | non reconnue |
+| `pr create` | non reconnue | non reconnue |
+| `gh -R org/depot pr create` | non reconnue | reconnue |
+| `/\bgh\b.*\bpr create\b/i` | reconnue | reconnue |
+
+La regex est plus large : elle compte aussi `echo gh pr create`.
 
 ## Comment les événements sont détectés
 
@@ -444,8 +457,15 @@ Token Ledger analyse le texte des commandes de façon approchée. Les cas suivan
 - `gh pr create` après un heredoc dont le mot de fin contient un tiret ou s'écrit `<<\EOF` ;
 - après un texte Bash `$'…'` qui contient une apostrophe échappée ;
 - dans `bash -c "…"`, ou entre accents graves à l'intérieur de guillemets ;
-- après `env` ou `sudo` suivis d'une option (`env -u NOM`, `sudo -E`) ;
-- en PowerShell, après `$url=` sans espace ou `$env:NOM =`, ou après un commentaire `<# … #>` qui contient une apostrophe.
+- après un commentaire PowerShell `<# … #>` qui contient une apostrophe ;
+- quand la commande ne commence pas exactement par le motif :
+  - `env -u NOM gh pr create` (`env` suivi d'une option) ;
+  - `sudo -E gh pr create` (`sudo` suivi d'une option) ;
+  - `$url=gh pr create` en PowerShell, sans espace autour de `=` ;
+  - `$env:NOM = gh pr create` en PowerShell ;
+  - `gh -R org/depot pr create` (option placée avant `pr create`).
+
+Pour ces cinq dernières formes, une regex convient : voir « Configurer les motifs d'activité ».
 
 Deux cas ne dépendent pas de ce signal, toujours en PowerShell :
 

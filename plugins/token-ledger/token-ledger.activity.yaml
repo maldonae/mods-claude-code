@@ -2,7 +2,8 @@
 # Token Ledger — motifs de détection de l'activité (reviews, PR, corrections)
 #
 # Copie personnelle : ~/.claude/token-ledger/token-ledger.activity.yaml
-# Un motif est une sous-chaîne, insensible à la casse, ou une regex « /…/i ».
+# Un motif est un texte, insensible à la casse, ou une regex « /…/i ». Un texte est cherché n'importe où (sous-chaîne),
+# sauf pour pr_create.commands (début de commande), slash_commands (nom exact) et commit_prefixes (début du sujet).
 # Après modification : « token-ledger ingest --all --force » recalcule l'historique.
 # Motifs validés sur de vrais transcripts Claude Code (décembre 2026).
 # ─────────────────────────────────────────────────────────────────────────────
@@ -11,8 +12,10 @@ pr_create:
   # Commande Bash ou PowerShell qui crée une PR/MR. Un résultat en erreur n'est pas compté.
   # Claude Code renseigne aussi toolUseResult.gitOperation.pr (action « created ») :
   # ce signal est pris en compte même si la commande ne correspond à aucun motif.
-  # Le motif doit être au début d'une commande (« cd x && gh pr create » convient, « grep "gh pr create" »
-  # non). Une regex s'applique à chaque commande, sans le contenu des guillemets. --help, --dry-run et --web ignorés.
+  # Un texte n'est pas une sous-chaîne : il doit reprendre la commande depuis son premier mot. « gh pr create » reconnaît
+  # « cd x && gh pr create --fill », pas « gh -R org/depot pr create » ; « pr create » ne reconnaît aucune des deux.
+  # Une regex est cherchée dans chaque commande, sans le contenu des guillemets : /\bgh\b.*\bpr create\b/i reconnaît les deux.
+  # --help, --dry-run et --web ignorés.
   commands:
     - gh pr create
     - glab mr create
