@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  controles:
+    name: ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, node: 24 }
+          - { os: windows-latest, node: 22.18.0 } # version minimale déclarée
+          - { os: ubuntu-latest, node: 24 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+
+      # Versions exactes de typescript et @types/node : devDependencies de package.json.
+      - name: Installer TypeScript et les types de Node
+        run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+
+      - name: Installer Claude Code
+        run: npm install --global @anthropic-ai/claude-code@2.1.357
+
+      - name: Tests Node
+        run: npm run test:node
+
+      # Couvre seulement la CLI et les tests Node de token-ledger. Son interface et les 7 autres mods
+      # ont besoin de .claude-plugin/types, écrit par Claude Code et absent du dépôt.
+      - name: TypeScript (token-ledger)
+        run: npx --no-install tsc -p plugins/token-ledger/tsconfig.node.json --typeRoots node_modules/@types
+
+      - name: claude plugin validate
+        run: npm run validate
