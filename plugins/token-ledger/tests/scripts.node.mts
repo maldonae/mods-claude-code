@@ -9,6 +9,7 @@ import { describe, test } from 'node:test'
 import { loadPricing } from '../cli/lib/config.mts'
 import { aclRestricted, otherAccounts, parseIcacls, restrictWindowsAcl, standardSids, windowsPrincipal } from '../cli/lib/db.mts'
 import { findProgram } from '../cli/lib/program.mts'
+import { silenceSqliteNotice } from '../cli/lib/quiet.mts'
 import { applyChunk, freshState, render } from '../cli/statusline.mts'
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
 
@@ -306,6 +307,35 @@ describe('settings.json : cas limites', () => {
         }
       }
     }))
+})
+
+describe('avertissement SQLite de Node 22', () => {
+  const root = path.join(import.meta.dirname, '..')
+  test('seul cet avertissement est masqué', () => {
+    const seen: unknown[][] = []
+    const target = { emitWarning: (...args: unknown[]): void => void seen.push(args) }
+    silenceSqliteNotice(target)
+    const sqlite = 'SQLite is an experimental feature and might change at any time'
+    const emit = target.emitWarning
+    emit(sqlite, 'ExperimentalWarning')
+    emit(sqlite, { type: 'ExperimentalWarning' })
+    assert.deepEqual(seen, [])
+    const others = [['Autre fonction is an experimental feature', 'ExperimentalWarning'], [sqlite, 'DeprecationWarning'], [sqlite], [new Error('x')]]
+    for (const args of others) emit(...args)
+    assert.deepEqual(seen, others)
+  })
+  // Échoue sans le filtre avec Node 22.18.0, qui affiche l'avertissement ; Node 24 récent ne l'affiche plus.
+  test('hook réel : rien sur stderr, session importée', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-muet-'))
+    try {
+      const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: FIXTURE_ROOT }
+      const r = spawnSync(process.execPath, [path.join(root, 'cli', 'hook.mts')], { env, input: JSON.stringify({ session_id: IDS.small }), encoding: 'utf8' })
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''])
+      assert.ok(existsSync(path.join(home, 'ledger.db')))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('permissions Windows (ACL)', () => {
