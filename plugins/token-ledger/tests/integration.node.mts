@@ -10,7 +10,7 @@ import { after, before, describe, test } from 'node:test'
 import { loadActivity, loadPricing, toPattern } from '../cli/lib/config.mts'
 import { openDb, SCHEMA_VERSION, type DB } from '../cli/lib/db.mts'
 import { DISCLAIMER } from '../cli/lib/format.mts'
-import { ingestFiles, ingestGit, recomputeProject } from '../cli/lib/ingest.mts'
+import { ingestFiles, ingestGit, recomputeProject, reprice } from '../cli/lib/ingest.mts'
 import { refreshPlatform } from '../cli/lib/platform.mts'
 import { findProgram } from '../cli/lib/program.mts'
 import { clientGap, renderList, renderSession, resolveSession } from '../cli/lib/reports.mts'
@@ -665,6 +665,66 @@ describe('PR annoncée par deux sessions', () => {
       assert.deepEqual(rows(db), ['pr:#12 unknown 1'])
       await ingestFiles(db, [other, fixed], prices, cfg, { force: true })
       assert.deepEqual(rows(db), [])
+    } finally {
+      db.close()
+    }
+  })
+})
+
+describe('PR qui n’est plus annoncée : coût compté une seule fois', () => {
+  const url = 'https://github.com/acme/demo/pull/12'
+  const dir = mkdtempSync(path.join(tmp, 'cout-'))
+  type Step = [command: string, content: string, tokens: number, op?: unknown]
+  const write = (id: string, steps: Step[]): string => {
+    const at = path.join(dir, `${id}.jsonl`)
+    const lines = steps.flatMap(([command, content, tokens, gitOperation], n) => [
+      { type: 'assistant', sessionId: id, cwd: dir, gitBranch: 'feat/x', timestamp: `2026-12-20T09:0${n}:00.000Z`, message: { id: `${id}${n}`, model: 'claude-opus-5-5', usage: { input_tokens: tokens, output_tokens: 0 }, content: [{ type: 'tool_use', id: `t${n}`, name: 'Bash', input: { command } }] } },
+      { type: 'user', sessionId: id, cwd: dir, gitBranch: 'feat/x', timestamp: `2026-12-20T09:0${n}:05.000Z`, toolUseResult: { gitOperation }, message: { content: [{ type: 'tool_result', tool_use_id: `t${n}`, content }] } },
+    ])
+    writeFileSync(at, lines.map(o => `${JSON.stringify(o)}\n`).join(''))
+    return at
+  }
+  const search = (op?: unknown): Step => ['grep -rn "gh pr create" .', url, 1_000_000, op]
+  const fix: Step = ['git commit -m "fix: c"', '[feat/x abc1234] fix: c', 200_000]
+  const before = [search({ pr: { number: 12, url, action: 'created' } }), fix]
+  const after = [search(), fix, ['ls', 'x', 0] satisfies Step] // la même session, reprise, n'annonce plus la PR
+  const events = (db: DB): string[] => (db.prepare('SELECT type, own_tokens AS own, tokens_attributed AS tokens FROM activity_events ORDER BY type').all() as { type: string; own: number; tokens: number }[]).map(e => `${e.type} ${e.own} ${e.tokens}`)
+  const costs = (db: DB): { events: number; requests: number } =>
+    db.prepare('SELECT (SELECT SUM(own_cost_micro_usd) FROM activity_events) AS events, (SELECT SUM(cost_micro_usd) FROM requests) AS requests').get() as { events: number; requests: number }
+  const check = (db: DB, expected: string[]): void => {
+    assert.deepEqual(events(db), expected)
+    const c = costs(db)
+    assert.ok(c.requests > 0)
+    assert.equal(c.events, c.requests)
+  }
+
+  test('import normal puis reprice : la PR reste, sans tokens ni coût', async () => {
+    const db = openDb(':memory:')
+    try {
+      await ingestFiles(db, [write('normal', before)], prices, cfg)
+      check(db, ['fix 200000 200000', 'pr 1000000 1000000'])
+      await ingestFiles(db, [write('normal', after)], prices, cfg)
+      check(db, ['fix 1200000 1200000', 'pr 0 0'])
+      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM pull_requests').get() as { n: number }).n, 1)
+      db.exec('UPDATE requests SET cost_micro_usd = 1')
+      reprice(db, prices, cfg, { dryRun: false })
+      check(db, ['fix 1200000 1200000', 'pr 0 0'])
+      // Cas contraire : la session annonce de nouveau la PR, qui retrouve son coût.
+      await ingestFiles(db, [write('normal', before)], prices, cfg, { force: true })
+      check(db, ['fix 200000 200000', 'pr 1000000 1000000'])
+    } finally {
+      db.close()
+    }
+  })
+  test('--force avec un transcript disparu : la PR fusionnée reste, sans tokens ni coût', async () => {
+    const gone = write('disparue', [['gh pr merge 12', 'ok', 0, { pr: { number: 12, action: 'merged' } }]])
+    const db = openDb(':memory:')
+    try {
+      await ingestFiles(db, [write('forcee', before), gone], prices, cfg)
+      rmSync(gone)
+      await ingestFiles(db, [write('forcee', after)], prices, cfg, { force: true })
+      check(db, ['fix 1200000 1200000', 'pr 0 0'])
+      assert.equal((db.prepare('SELECT state FROM pull_requests').get() as { state: string }).state, 'merged')
     } finally {
       db.close()
     }

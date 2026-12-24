@@ -214,13 +214,20 @@ function store(db: DB, s: ParsedSession): number {
 
   // Événements : ceux de cette session sont remplacés en bloc (relance = même résultat).
   // Exception : une PR que cette session n'annonce plus. Une autre session, non relue ici, l'annonce peut-être :
-  // elle est gardée, et retirée au besoin par prunePrs. Une PR sans numéro ni URL n'appartient qu'à sa session.
+  // elle est gardée, et retirée au besoin par prunePrs. Son événement perd tokens et coût : ils reviennent à
+  // l'événement suivant de la session. Une PR sans numéro ni URL n'appartient qu'à sa session.
   const announced = prRefs(s)
   db.prepare("DELETE FROM activity_events WHERE session_id = ? AND source = 'transcript' AND (type <> 'pr' OR project_id <> ?)").run(s.sessionId, projectId)
   const oldPrs = db.prepare("SELECT ref FROM activity_events WHERE session_id = ? AND source = 'transcript' AND type = 'pr'").all(s.sessionId) as { ref: string }[]
+  // req_seq vide : reprice ne lui rend pas de coût.
+  const dropCost = db.prepare(
+    `UPDATE activity_events SET own_tokens = 0, own_cost_micro_usd = 0, own_cost_approx = 0, tokens_attributed = 0, cost_attributed_micro_usd = 0, cost_approx = 0, req_seq = NULL
+     WHERE project_id = ? AND type = 'pr' AND ref = ?`,
+  )
   for (const { ref } of oldPrs) {
     if (announced.has(ref)) db.prepare("DELETE FROM activity_events WHERE project_id = ? AND type = 'pr' AND ref = ?").run(projectId, ref)
     else if (ref.startsWith(`pr:${s.sessionId}:`)) deletePr(db, projectId, ref)
+    else dropCost.run(projectId, ref)
   }
   const costs = attribute(s.events, s.requests.map(reqLite))
   const insEvent = db.prepare(

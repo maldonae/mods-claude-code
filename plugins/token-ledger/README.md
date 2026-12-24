@@ -482,7 +482,7 @@ Deux cas ne dépendent pas de ce signal, toujours en PowerShell :
 **Imports**
 
 - **`ingest --all` interrompu** : les transcripts déjà lus sont gardés, mais les commits git et le coût des PR ne sont pas calculés, et relancer la commande ne suffit pas. Utilisez `token-ledger ingest --all --force`.
-- **Fausse PR déjà enregistrée** : elle n'est retirée que par `token-ledger ingest --all --force`, quand tous les transcripts du projet sont relus. Si l'un d'eux a disparu, une PR dont l'état est connu est gardée.
+- **Fausse PR déjà enregistrée** : elle n'est retirée que par `token-ledger ingest --all --force`, quand tous les transcripts du projet sont relus. Si l'un d'eux a disparu, une PR dont l'état est connu est gardée. Tant qu'elle reste, son événement compte 0 token et 0 $ une fois sa session réimportée.
 - **`platform.enabled: true` avec beaucoup de PR** : `gh` ou `glab` est appelé pour chaque PR numérotée, l'une après l'autre, y compris celles déjà fusionnées. Les commandes `/ledger*` peuvent devenir lentes.
 
 ## Tests
