@@ -435,6 +435,22 @@ Repérés en relecture, pas encore corrigés.
 - **PR de même numéro dans deux dépôts** : créées depuis le même dossier de projet, elles sont confondues ; la dernière importée remplace l'autre.
 - **Fausse PR signalée par Claude Code** : `gitOperation.pr` est repris tel quel. Claude Code peut l'annoncer à tort, par exemple quand une recherche contient `gh pr create` et affiche l'URL d'une PR.
 - **« Commits Claude (git) » surestimé** après un `git commit --amend`, un rebase ou la suppression d'une branche : les anciens commits restent comptés.
+- **Plusieurs PR créées par une même commande** : seule la première est comptée.
+
+**Lecture des commandes**
+
+Token Ledger analyse le texte des commandes de façon approchée. Les cas suivants sont **manqués**, mais seulement si Claude Code ne fournit pas son propre signal de création de PR (`gitOperation`) :
+
+- `gh pr create` après un heredoc dont le mot de fin contient un tiret ou s'écrit `<<\EOF` ;
+- après un texte Bash `$'…'` qui contient une apostrophe échappée ;
+- dans `bash -c "…"`, ou entre accents graves à l'intérieur de guillemets ;
+- après `env` ou `sudo` suivis d'une option (`env -u NOM`, `sudo -E`) ;
+- en PowerShell, après `$url=` sans espace ou `$env:NOM =`, ou après un commentaire `<# … #>` qui contient une apostrophe.
+
+Deux cas ne dépendent pas de ce signal, toujours en PowerShell :
+
+- `gh pr create` écrit dans un commentaire `<# … #>` peut être compté comme une PR « probable » ;
+- le sujet d'un commit est mal lu si la commande contient une here-string qui n'est pas ce sujet (corps du message, texte écrit dans un fichier) : une correction peut être manquée ou mal titrée.
 
 **Coûts**
 
@@ -446,6 +462,7 @@ Repérés en relecture, pas encore corrigés.
 **Imports**
 
 - **`ingest --all` interrompu** : les transcripts déjà lus sont gardés, mais les commits git et le coût des PR ne sont pas calculés, et relancer la commande ne suffit pas. Utilisez `token-ledger ingest --all --force`.
+- **Fausse PR déjà enregistrée** : elle n'est retirée que par `token-ledger ingest --all --force`, quand tous les transcripts du projet sont relus. Si l'un d'eux a disparu, une PR dont l'état est connu est gardée.
 - **`platform.enabled: true` avec beaucoup de PR** : `gh` ou `glab` est appelé pour chaque PR numérotée, l'une après l'autre, y compris celles déjà fusionnées. Les commandes `/ledger*` peuvent devenir lentes.
 
 ## Tests
