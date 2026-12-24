@@ -1,15 +1,16 @@
-// Journal des échecs d'import, marqueurs d'import coupé et session pas encore enregistrée.
+// Journal des échecs d'import (rotation, avertissements de droits), marqueurs d'import coupé et session pas encore enregistrée.
 // Tout est écrit dans un dossier temporaire par test (données et faux dossier personnel).
 // Seul le processus enfant lancé par le test est arrêté, par son PID. « claude » n'est jamais lancé.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import { safeCause, safeName, SetupError } from '../cli/lib/journal.mts'
+import { appendLog } from '../cli/lib/log.mts'
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
 import { privateTmp } from './fixtures/private-tmp.mts'
 
@@ -286,5 +287,120 @@ describe('session pas encore enregistrée', () => {
       const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ session_id: NEW_ID }), env: b.env, encoding: 'utf8' })
       assert.equal(r.status, 0)
       assert.equal(b.log(), '')
+    }))
+})
+
+describe('journal conservé', () => {
+  const LIMIT = 1_000_000
+  const OLD_ERROR = `2026-12-18T10:00:00.000Z import échoué, session ${NEW_ID} : ENOENT (open)\n`
+  const filler = (bytes: number): string => `${'x'.repeat(99)}\n`.repeat(Math.ceil(bytes / 100))
+  // appendLog lit TOKEN_LEDGER_HOME dans ce processus : redirigé vers le dossier du test, puis remis.
+  const append = (b: Box, message: string): void => {
+    const saved = process.env['TOKEN_LEDGER_HOME']
+    process.env['TOKEN_LEDGER_HOME'] = b.home
+    try {
+      appendLog(message)
+    } finally {
+      if (saved === undefined) delete process.env['TOKEN_LEDGER_HOME']
+      else process.env['TOKEN_LEDGER_HOME'] = saved
+    }
+  }
+  const open = (b: Box): void => {
+    const r = spawnSync(process.execPath, [CLI, 'list'], { env: b.env, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+  }
+  const warnings = (b: Box): string[] => b.log().split('\n').filter(l => l.includes(' permissions : '))
+  const windowsOnly = { skip: process.platform !== 'win32' }
+
+  test('plus de 1 Mo : ancien journal gardé dans .1, qui remplace le précédent', () =>
+    box(b => {
+      const file = path.join(b.home, 'token-ledger.log')
+      writeFileSync(`${file}.1`, 'journal encore plus ancien\n')
+      writeFileSync(file, OLD_ERROR + filler(LIMIT))
+      append(b, 'nouvelle ligne')
+      assert.match(b.log(), /^\S+ nouvelle ligne\n$/)
+      assert.ok(existsSync(`${file}.1`))
+      assert.ok(readFileSync(`${file}.1`, 'utf8').startsWith(OLD_ERROR), 'erreur d’import perdue')
+      if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+    }))
+  test('renommage impossible : aucune exception, rien n’est perdu', () =>
+    box(b => {
+      const file = path.join(b.home, 'token-ledger.log')
+      mkdirSync(path.join(`${file}.1`, 'occupé'), { recursive: true }) // un dossier non vide à la place du fichier
+      writeFileSync(file, OLD_ERROR + filler(LIMIT))
+      append(b, 'nouvelle ligne')
+      assert.ok(b.log().startsWith(OLD_ERROR), 'erreur d’import perdue')
+      assert.match(b.log(), / nouvelle ligne\n$/)
+    }))
+  test('avertissement de droits : une ligne par cause, de nouveau possible après des droits corrects', windowsOnly, () =>
+    box(b => {
+      const warned = path.join(b.home, 'droits-avertis.txt')
+      const absent = path.join(b.home, 'absent.exe')
+      b.env['TOKEN_LEDGER_ICACLS'] = absent
+      open(b)
+      open(b)
+      assert.equal(warnings(b).length, 1, b.log())
+      assert.match(warnings(b)[0] ?? '', /icacls a échoué/)
+      assert.ok(warnings(b)[0]?.endsWith(` ${readFileSync(warned, 'utf8')}`), 'texte différent de celui du journal')
+      b.env['TOKEN_LEDGER_ICACLS'] = process.execPath // autre cause : se lance, mais échoue sur un dossier
+      open(b)
+      open(b)
+      assert.equal(warnings(b).length, 2, b.log())
+      assert.notEqual(warnings(b)[0]?.slice(25), warnings(b)[1]?.slice(25))
+      delete b.env['TOKEN_LEDGER_ICACLS'] // vrai icacls : droits corrects
+      open(b)
+      assert.equal(existsSync(warned), false)
+      assert.equal(warnings(b).length, 2, b.log())
+      b.env['TOKEN_LEDGER_ICACLS'] = absent
+      open(b)
+      assert.equal(warnings(b).length, 3, b.log())
+    }))
+  test('avertissement de droits non écrit (journal en lecture seule) : réessayé à l’ouverture suivante', windowsOnly, () =>
+    box(b => {
+      const file = path.join(b.home, 'token-ledger.log')
+      const warned = path.join(b.home, 'droits-avertis.txt')
+      b.env['TOKEN_LEDGER_ICACLS'] = path.join(b.home, 'absent.exe')
+      writeFileSync(file, '')
+      chmodSync(file, 0o444)
+      try {
+        open(b)
+        assert.equal(b.log(), '', 'le journal devait refuser l’écriture : le test ne prouverait rien')
+        assert.equal(existsSync(warned), false, 'avertissement noté comme écrit alors qu’il ne l’est pas')
+      } finally {
+        chmodSync(file, 0o666)
+      }
+      open(b)
+      open(b)
+      assert.equal(warnings(b).length, 1, b.log())
+      assert.ok(existsSync(warned))
+    }))
+  test('avertissement de droits disparu du journal : réécrit une fois, sauf s’il est encore dans .1', windowsOnly, () =>
+    box(b => {
+      const file = path.join(b.home, 'token-ledger.log')
+      b.env['TOKEN_LEDGER_ICACLS'] = path.join(b.home, 'absent.exe')
+      open(b)
+      assert.equal(warnings(b).length, 1, b.log())
+      renameSync(file, `${file}.1`) // rotation : encore lisible dans .1
+      writeFileSync(file, 'journal neuf\n')
+      open(b)
+      assert.equal(warnings(b).length, 0, b.log())
+      writeFileSync(`${file}.1`, 'journal suivant\n') // deuxième rotation : il n'est plus nulle part
+      open(b)
+      open(b)
+      assert.equal(warnings(b).length, 1, b.log())
+    }))
+  test('erreur d’import toujours dans le journal après des avertissements répétés', windowsOnly, () =>
+    box(b => {
+      const failed = new RegExp(`import échoué, session ${NEW_ID} : `)
+      b.env['TOKEN_LEDGER_ICACLS'] = path.join(b.home, 'absent.exe')
+      mkdirSync(path.join(b.projects, 'p', `${NEW_ID}.jsonl`)) // un dossier à la place du fichier
+      b.ingest(NEW_ID)
+      assert.match(b.log(), failed)
+      // Journal amené juste sous le seuil : quelques avertissements de plus suffisaient à le vider.
+      const file = path.join(b.home, 'token-ledger.log')
+      const room = LIMIT - statSync(file).size - 100
+      writeFileSync(file, `${b.log()}${'x'.repeat(room - 1)}\n`)
+      for (let i = 0; i < 4; i++) open(b)
+      assert.match(b.log(), failed)
     }))
 })
