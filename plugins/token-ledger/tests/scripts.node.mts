@@ -7,7 +7,7 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 
 import { loadPricing } from '../cli/lib/config.mts'
-import { aclRestricted, parseIcacls, restrictWindowsAcl, userSid, windowsPrincipal } from '../cli/lib/db.mts'
+import { aclRestricted, parseIcacls, resolveLocalAdmin, restrictWindowsAcl, userSid, windowsPrincipal } from '../cli/lib/db.mts'
 import { findProgram } from '../cli/lib/program.mts'
 import { silenceSqliteNotice } from '../cli/lib/quiet.mts'
 import { applyChunk, freshState, render } from '../cli/statusline.mts'
@@ -367,14 +367,15 @@ describe('permissions Windows (ACL)', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   }
-  // Droits relus par le test lui-même, avec le vrai icacls.
+  // Droits relus par le test lui-même, avec le vrai icacls. Sur les machines de GitHub, l'utilisateur est
+  // l'Administrateur intégré, écrit LA.
   const realAcl = (target: string, folder: string): ReturnType<typeof parseIcacls> => {
     const out = path.join(folder, 'acl-du-test.tmp')
     const r = spawnSync(findProgram('icacls') ?? '', [target, '/save', out], { encoding: 'utf8' })
     assert.equal(r.status, 0, r.stderr)
     const text = readFileSync(out, 'utf16le')
     rmSync(out)
-    return parseIcacls(text)
+    return resolveLocalAdmin(parseIcacls(text), userSid())
   }
 
   test('lecture du fichier icacls /save (SDDL) et vérification', () => {

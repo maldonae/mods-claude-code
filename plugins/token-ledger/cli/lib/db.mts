@@ -230,6 +230,12 @@ function readAcl(icacls: string, target: string, isDir: boolean, exec: Exec): Ac
   }
 }
 
+// Compte Administrateur intégré (RID 500) : icacls l'écrit LA, alias de celui de la machine, pas du domaine.
+export function resolveLocalAdmin(aces: readonly Ace[], sid: string | null, env: NodeJS.ProcessEnv = process.env): Ace[] {
+  const isLocalAdmin = sid !== null && sid.endsWith('-500') && env['USERDOMAIN'] !== undefined && env['USERDOMAIN'] === env['COMPUTERNAME']
+  return aces.map(a => (isLocalAdmin && a.sid === 'LA' ? { ...a, sid } : a))
+}
+
 // Vrai si seule l'entrée de l'utilisateur subsiste (et, pour un dossier, sans héritage).
 export function aclRestricted(aces: readonly Ace[], sid: string, isDir: boolean): boolean {
   return aces.length > 0 && aces.every(a => a.sid === sid && (!isDir || !a.inherited))
@@ -261,9 +267,7 @@ export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = 
   // Droits accordés par SID ; par nom seulement si whoami n'a rien donné.
   const principal = sid === null ? windowsPrincipal(env) : `*${sid}`
   if (!principal) return { ok: false, warning: 'SID introuvable et USERNAME absent ou invalide : ACL non restreinte' }
-  // Compte Administrateur intégré (RID 500) : icacls l'écrit LA, alias de celui de la machine, pas du domaine.
-  const isLocalAdmin = sid !== null && sid.endsWith('-500') && env['USERDOMAIN'] !== undefined && env['USERDOMAIN'] === env['COMPUTERNAME']
-  const read = (): Ace[] => readAcl(icacls, target, isDir, exec).map(a => (isLocalAdmin && a.sid === 'LA' ? { ...a, sid } : a))
+  const read = (): Ace[] => resolveLocalAdmin(readAcl(icacls, target, isDir, exec), sid, env)
   try {
     const before = sid === null ? null : attempt(read)
     if (sid !== null && before !== null && aclRestricted(before, sid, isDir)) return { ok: true, warning: null }
