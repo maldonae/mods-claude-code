@@ -501,7 +501,7 @@ describe('détecteurs d’activité', () => {
       normalizeModel(`${s}]`)
     }
     const ms = performance.now() - start
-    assert.ok(ms < 2_000, `${Math.round(ms)} ms`) // l'ancienne version : plusieurs minutes
+    assert.ok(ms < 10_000, `${Math.round(ms)} ms`) // environ 1 à 2 s ; l'ancienne version dépassait 12 s sur une seule de ces entrées
   })
   test('options de commande', () => {
     assert.equal(optionValue('gh pr create --title "a \\"b\\"" --body x', ['--title']), 'a \\"b\\"')

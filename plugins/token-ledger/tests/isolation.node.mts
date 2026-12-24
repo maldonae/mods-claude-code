@@ -47,7 +47,7 @@ test('aucun test n’écrit hors de ses dossiers temporaires', { timeout: 280_00
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome }
     delete env['NODE_TEST_CONTEXT'] // le lanceur parent ne doit pas capter la sortie de la suite enfant
     for (const k of Object.keys(env)) if (k.startsWith('TOKEN_LEDGER_') || k === 'CLAUDE_CONFIG_DIR') delete env[k]
-    const r = spawnSync(process.execPath, ['--test', ...SUITE], { cwd: ROOT, env, encoding: 'utf8', timeout: 270_000 })
+    const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...SUITE], { cwd: ROOT, env, encoding: 'utf8', timeout: 270_000 })
     assert.equal(r.status, 0, `la suite a échoué :\n${(r.stdout + r.stderr).slice(-3000)}`)
     assert.match(r.stdout, /ℹ pass [1-9]\d*/) // la suite enfant a bien tourné
     assert.match(r.stdout, /ℹ fail 0/)
