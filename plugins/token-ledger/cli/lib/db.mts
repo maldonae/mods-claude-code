@@ -1,7 +1,7 @@
 // Base SQLite locale (node:sqlite, intégré à Node ≥ 22.13).
 // Montants : entiers en micro-dollars (colonnes *_micro_usd). Tarifs : µ$ par million de tokens.
 // Permissions : 600 / dossier 700 (Unix) ; sous Windows, ACL du dossier restreinte à l'utilisateur (icacls).
-import { chmodSync, existsSync, mkdirSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -223,6 +223,34 @@ export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = 
   }
 }
 
+// Dernier avertissement de droits écrit dans le journal (ce texte seulement) : le même n'est pas répété
+// à chaque ouverture de la base.
+const warnedPath = (): string => path.join(ledgerHome(), 'droits-avertis.txt')
+
+function warnOnce(message: string): void {
+  const file = warnedPath()
+  try {
+    if (readFileSync(file, 'utf8') === message) return
+  } catch {
+    // aucun avertissement en cours
+  }
+  appendLog(message)
+  try {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    writeFileSync(file, message, { mode: 0o600 })
+  } catch {
+    // non mémorisé : l'avertissement sera répété
+  }
+}
+
+function clearWarned(): void {
+  try {
+    rmSync(warnedPath(), { force: true })
+  } catch {
+    // rien : au pire, le même avertissement ne sera pas réécrit
+  }
+}
+
 function secure(file: string): void {
   if (process.platform === 'win32') {
     const dir = path.dirname(file)
@@ -230,8 +258,9 @@ function secure(file: string): void {
     const target = ownDir ? dir : file
     if (secured.has(target)) return
     const r = restrictWindowsAcl(target, ownDir)
-    if (r.warning) appendLog(`permissions : ${r.warning} (la base reste utilisable)`)
-    else if (!ownDir) appendLog(`permissions : ${file} restreint, mais pas son dossier (TOKEN_LEDGER_DB hors du dossier token-ledger) : -journal/-wal non couverts`)
+    if (r.warning) warnOnce(`permissions : ${r.warning} (la base reste utilisable)`)
+    else if (!ownDir) warnOnce(`permissions : ${file} restreint, mais pas son dossier (TOKEN_LEDGER_DB hors du dossier token-ledger) : -journal/-wal non couverts`)
+    else clearWarned()
     if (r.ok) secured.add(target)
     return
   }

@@ -179,7 +179,7 @@ Chaque commande importe d'abord la session courante (rapide : les fichiers incha
 }
 ```
 
-`token-ledger install --hook` écrit cette entrée et crée le lanceur. Le hook lit `session_id` et `transcript_path` sur stdin, ne produit aucune sortie, s'arrête de lui-même après 10 s (`TOKEN_LEDGER_HOOK_TIMEOUT_MS`) et **renvoie toujours 0**. Il n'importe que le transcript (pas `git log`, pour rester rapide) : les commits sont lus au prochain `token-ledger ingest` manuel. Ses erreurs vont dans `~/.claude/token-ledger/token-ledger.log` (borné à 1 Mo). Le même script convient au hook `Stop` (à chaque tour) : l'import est incrémental et idempotent.
+`token-ledger install --hook` écrit cette entrée et crée le lanceur. Le hook lit `session_id` et `transcript_path` sur stdin, ne produit aucune sortie, s'arrête de lui-même après 10 s (`TOKEN_LEDGER_HOOK_TIMEOUT_MS`) et **renvoie toujours 0**. Il n'importe que le transcript (pas `git log`, pour rester rapide) : les commits sont lus au prochain `token-ledger ingest` manuel. Ses erreurs vont dans `~/.claude/token-ledger/token-ledger.log` (voir « Journal des échecs »). Le même script convient au hook `Stop` (à chaque tour) : l'import est incrémental et idempotent.
 
 ### Processus d'arrière-plan
 
@@ -241,6 +241,13 @@ Mesures indicatives sur un gros transcript (environ 30 Mo et une centaine de sou
 ### Journal des échecs
 
 `~/.claude/token-ledger/token-ledger.log` reçoit les échecs d'import de la CLI (avec `--log-errors`, que le mod passe toujours) et du hook, avec l'identifiant de session et la cause. Si Node ne démarre pas, le mod écrit la ligne lui-même. **Aucun contenu de transcript n'y est écrit** : la cause se limite à un code système ou SQLite, à un nom d'erreur, ou au message d'une étape qui ne lit pas de transcript (tarifs, motifs, ouverture de la base), avec au besoin le nom du fichier ou des modèles sans tarif (jeu de caractères restreint, sinon `?`).
+
+Sous Windows, il reçoit aussi les avertissements de droits (voir « Sécurité et vie privée »). Un avertissement est écrit une fois, puis de nouveau seulement si sa cause change ou s'il revient après des droits corrects. Le dernier est gardé dans `~/.claude/token-ledger/droits-avertis.txt` : même texte que dans le journal, sans contenu de transcript.
+
+Au-delà de 1 Mo, la CLI et le hook renomment `token-ledger.log` en `token-ledger.log.1` à l'écriture suivante (le `.1` précédent est remplacé) et commencent un journal neuf : les erreurs d'import récentes restent lisibles. Limites connues :
+
+- Deux processus qui franchissent le seuil en même temps peuvent écraser le `.1` qu'ils viennent de créer : seul un ancien journal est perdu.
+- Quand Node ne démarre pas, la ligne écrite par le mod lui-même ne suit pas cette rotation : au-delà de 1 Mo, elle remplace encore le contenu de `token-ledger.log`.
 
 `ingest --session` renvoie le code **3** quand la session n'a pas encore de transcript. Ce n'est pas un échec : rien n'est journalisé et les commandes `/ledger*` affichent « Session pas encore enregistrée. »
 
@@ -450,8 +457,7 @@ Repérés en relecture, pas encore corrigés.
 **Droits Windows**
 
 - **Accès explicites non retirés** : seuls les accès hérités le sont. Si `SYSTEM`, `Administrateurs` ou un autre compte a une entrée explicite sur le dossier, elle reste en place et un avertissement est écrit dans `token-ledger.log`. Une entrée de refus déclenche aussi cet avertissement, alors qu'elle ne donne aucun accès.
-- **Journal vidé** : dans ce cas, l'avertissement s'ajoute à chaque ouverture de la base, y compris par la statusline quand le coût change. Au-delà de 1 Mo, `token-ledger.log` est vidé à l'écriture suivante, y compris les erreurs d'import qu'il contenait.
-- **Nom accentué** : si le chemin du dossier ou le nom d'utilisateur contient un accent, la vérification échoue à tort et écrit le même avertissement, avec le même effet sur le journal.
+- **Nom accentué** : si le chemin du dossier ou le nom d'utilisateur contient un accent, la vérification échoue à tort et le même avertissement est écrit.
 - **Fichier ouvert à la main** : seuls les droits du dossier sont relus. Un accès ajouté directement sur `ledger.db` n'est pas signalé.
 
 **PR et commits**
