@@ -10,7 +10,7 @@
   "scripts": {
     "check:guard": "node scripts/check-guard.mjs",
     "test:node": "node --test \"plugins/*/tests/*.node.mts\"",
-    "test:mods": "claude plugin test plugins/cap && claude plugin test plugins/fil && claude plugin test plugins/jauge && claude plugin test plugins/pen && claude plugin test plugins/relay && claude plugin test plugins/qa-guardian && claude plugin test plugins/refactor",
+    "test:mods": "claude plugin test plugins/cap && claude plugin test plugins/fil && claude plugin test plugins/jauge && claude plugin test plugins/pen && claude plugin test plugins/relay && claude plugin test plugins/qa-guardian && claude plugin test plugins/refactor && claude plugin test plugins/token-ledger",
     "validate": "claude plugin validate .",
     "quality": "npm run check:guard && npm run test:node && npm run validate"
   },

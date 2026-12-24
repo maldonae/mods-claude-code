@@ -1,0 +1,5 @@
+{
+  "extends": "./.claude-plugin/types/tsconfig.json",
+  // La CLI et les tests Node sont vérifiés par tsconfig.node.json.
+  "exclude": ["cli/**", "tests/**/*.node.mts", "tests/fixtures/**"]
+}
