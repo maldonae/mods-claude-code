@@ -372,12 +372,33 @@ describe('permissions Windows (ACL)', () => {
     assert.equal(r.ok, false)
     assert.match(r.warning ?? '', /icacls a échoué/)
   })
+  test('autre compte encore présent après icacls : avertissement qui le nomme', () => {
+    const exec = (): string => 'X PC\\invite:(OI)(CI)(R)\r\n  PC\\demo:(OI)(CI)(F)\r\n'
+    const r = restrictWindowsAcl('X', true, exec, { USERNAME: 'demo', USERDOMAIN: 'PC' })
+    assert.equal(r.ok, false)
+    assert.match(r.warning ?? '', /non restreinte après icacls.*PC\\invite/)
+  })
+  test('privateTmp (Windows) : icacls en échec → erreur, aucun dossier laissé', { skip: process.platform !== 'win32' }, () => {
+    const parent = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-prive-'))
+    const saved = { TEMP: process.env['TEMP'], USERNAME: process.env['USERNAME'] }
+    try {
+      Object.assign(process.env, { TEMP: parent, USERNAME: 'compte-absent-token-ledger' })
+      assert.throws(() => privateTmp('essai-'))
+      assert.deepEqual(readdirSync(parent), [])
+    } finally {
+      Object.assign(process.env, saved)
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
   test('réel (Windows) : dossier token-ledger restreint à l’utilisateur, vérifié par icacls', { skip: process.platform !== 'win32' }, () => {
     const parent = privateTmp('token-ledger-acl-')
     const home = path.join(parent, 'token-ledger')
     try {
-      spawnSync(findProgram('icacls') ?? '', [parent, '/grant', '*S-1-5-32-545:(OI)(CI)R']) // accès hérité par home, à retirer
+      const grant = spawnSync(findProgram('icacls') ?? '', [parent, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { encoding: 'utf8' }) // accès hérité par home, à retirer
+      assert.equal(grant.status, 0, grant.stderr)
       mkdirSync(home)
+      const before = parseIcacls(spawnSync(findProgram('icacls') ?? '', [home], { encoding: 'utf8' }).stdout, home)
+      assert.equal(before.length, 2, 'accès hérité du groupe Utilisateurs absent : le test ne prouverait rien')
       const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: path.join(home, 'vide') }
       const r = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
       assert.equal(r.status, 0, r.stderr)
