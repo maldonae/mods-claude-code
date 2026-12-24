@@ -3,8 +3,7 @@
 // Seul le processus enfant lancé par le test est arrêté, par son PID. « claude » n'est jamais lancé.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'node:test'
@@ -12,6 +11,7 @@ import { pathToFileURL } from 'node:url'
 
 import { safeCause, safeName, SetupError } from '../cli/lib/journal.mts'
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
+import { privateTmp } from './fixtures/private-tmp.mts'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const CLI = path.join(ROOT, 'cli', 'token-ledger.mts')
@@ -23,7 +23,7 @@ const BUDGET_MS = 1500 // budget de fermeture par défaut de Claude Code
 type Box = { home: string; projects: string; db: string; env: NodeJS.ProcessEnv; log: () => string; markers: () => string[]; ingest: (id: string, ...more: string[]) => { status: number | null; stdout: string; stderr: string } }
 
 async function box(fn: (b: Box) => void | Promise<void>, projects?: string): Promise<void> {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-journal-'))
+  const root = privateTmp('token-ledger-journal-')
   const home = path.join(root, 'ledger')
   const user = path.join(root, 'utilisateur')
   const own = path.join(root, 'projects')

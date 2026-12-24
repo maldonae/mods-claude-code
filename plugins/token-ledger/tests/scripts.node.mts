@@ -1,7 +1,7 @@
 // Statusline (lecture incrémentale) et hook SessionEnd (silencieux, code retour 0).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -12,6 +12,7 @@ import { findProgram } from '../cli/lib/program.mts'
 import { silenceSqliteNotice } from '../cli/lib/quiet.mts'
 import { applyChunk, freshState, render } from '../cli/statusline.mts'
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
+import { privateTmp } from './fixtures/private-tmp.mts'
 
 const prices = loadPricing()
 const ROOT = path.resolve(import.meta.dirname, '..')
@@ -372,8 +373,11 @@ describe('permissions Windows (ACL)', () => {
     assert.match(r.warning ?? '', /icacls a échoué/)
   })
   test('réel (Windows) : dossier token-ledger restreint à l’utilisateur, vérifié par icacls', { skip: process.platform !== 'win32' }, () => {
-    const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-acl-'))
+    const parent = privateTmp('token-ledger-acl-')
+    const home = path.join(parent, 'token-ledger')
     try {
+      spawnSync(findProgram('icacls') ?? '', [parent, '/grant', '*S-1-5-32-545:(OI)(CI)R']) // accès hérité par home, à retirer
+      mkdirSync(home)
       const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: path.join(home, 'vide') }
       const r = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
       assert.equal(r.status, 0, r.stderr)
@@ -385,7 +389,7 @@ describe('permissions Windows (ACL)', () => {
       assert.equal(aclRestricted(parseIcacls(fileAcl, db), principal, false), true, fileAcl)
       assert.equal(existsSync(path.join(home, 'token-ledger.log')), false) // aucun avertissement
     } finally {
-      rmSync(home, { recursive: true, force: true })
+      rmSync(parent, { recursive: true, force: true })
     }
   })
   test('réel (Windows) : icacls en échec → avertissement dans le journal, base créée quand même', { skip: process.platform !== 'win32' }, () => {
