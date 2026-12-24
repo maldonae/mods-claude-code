@@ -30,10 +30,20 @@ type Box = {
   age: (minutes: number, only?: string) => void
 }
 
+// Sous Linux, un processus fini reste visible (« zombie ») tant que son parent système ne l'a pas récolté.
+const isZombie = (pid: number): boolean => {
+  if (process.platform !== 'linux') return false
+  try {
+    return /^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
-    return true
+    return !isZombie(pid)
   } catch {
     return false
   }
