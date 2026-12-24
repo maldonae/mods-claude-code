@@ -2,13 +2,13 @@
 // « claude » n'est jamais lancé ; seul un processus lancé par le test peut être arrêté, par son PID.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'node:test'
 
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
+import { privateTmp } from './fixtures/private-tmp.mts'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const CURRENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -30,10 +30,20 @@ type Box = {
   age: (minutes: number, only?: string) => void
 }
 
+// Sous Linux, un processus fini reste visible (« zombie ») tant que son parent système ne l'a pas récolté.
+const isZombie = (pid: number): boolean => {
+  if (process.platform !== 'linux') return false
+  try {
+    return /^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
-    return true
+    return !isZombie(pid)
   } catch {
     return false
   }
@@ -41,7 +51,7 @@ const alive = (pid: number): boolean => {
 
 // Le nom du dossier contient des espaces : tous les chemins passés aux processus en ont donc.
 async function box(fn: (b: Box) => Promise<void>): Promise<void> {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'token ledger fond '))
+  const root = privateTmp('token ledger fond ')
   const home = path.join(root, 'mon ledger')
   const user = path.join(root, 'utilisateur')
   const projects = path.join(root, 'mes projets')

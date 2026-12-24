@@ -1,7 +1,7 @@
 // Statusline (lecture incrémentale) et hook SessionEnd (silencieux, code retour 0).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -9,8 +9,10 @@ import { describe, test } from 'node:test'
 import { loadPricing } from '../cli/lib/config.mts'
 import { aclRestricted, parseIcacls, restrictWindowsAcl, windowsPrincipal } from '../cli/lib/db.mts'
 import { findProgram } from '../cli/lib/program.mts'
+import { silenceSqliteNotice } from '../cli/lib/quiet.mts'
 import { applyChunk, freshState, render } from '../cli/statusline.mts'
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
+import { privateTmp } from './fixtures/private-tmp.mts'
 
 const prices = loadPricing()
 const ROOT = path.resolve(import.meta.dirname, '..')
@@ -308,6 +310,35 @@ describe('settings.json : cas limites', () => {
     }))
 })
 
+describe('avertissement SQLite de Node 22', () => {
+  const root = path.join(import.meta.dirname, '..')
+  test('seul cet avertissement est masqué', () => {
+    const seen: unknown[][] = []
+    const target = { emitWarning: (...args: unknown[]): void => void seen.push(args) }
+    silenceSqliteNotice(target)
+    const sqlite = 'SQLite is an experimental feature and might change at any time'
+    const emit = target.emitWarning
+    emit(sqlite, 'ExperimentalWarning')
+    emit(sqlite, { type: 'ExperimentalWarning' })
+    assert.deepEqual(seen, [])
+    const others = [['Autre fonction is an experimental feature', 'ExperimentalWarning'], [sqlite, 'DeprecationWarning'], [sqlite], [new Error('x')]]
+    for (const args of others) emit(...args)
+    assert.deepEqual(seen, others)
+  })
+  // Échoue sans le filtre avec Node 22.18.0, qui affiche l'avertissement ; Node 24 récent ne l'affiche plus.
+  test('hook réel : rien sur stderr, session importée', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-muet-'))
+    try {
+      const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: FIXTURE_ROOT }
+      const r = spawnSync(process.execPath, [path.join(root, 'cli', 'hook.mts')], { env, input: JSON.stringify({ session_id: IDS.small }), encoding: 'utf8' })
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''])
+      assert.ok(existsSync(path.join(home, 'ledger.db')))
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('permissions Windows (ACL)', () => {
   const SAMPLE = 'C:\\Users\\u\\.claude\\token-ledger PC\\demo:(OI)(CI)(F)\r\n\r\n1 fichiers correctement traités ; échec du traitement de 0 fichiers\r\n'
   test('lecture de la sortie icacls et vérification', () => {
@@ -341,9 +372,33 @@ describe('permissions Windows (ACL)', () => {
     assert.equal(r.ok, false)
     assert.match(r.warning ?? '', /icacls a échoué/)
   })
-  test('réel (Windows) : dossier token-ledger restreint à l’utilisateur, vérifié par icacls', { skip: process.platform !== 'win32' }, () => {
-    const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-acl-'))
+  test('autre compte encore présent après icacls : avertissement qui le nomme', () => {
+    const exec = (): string => 'X PC\\invite:(OI)(CI)(R)\r\n  PC\\demo:(OI)(CI)(F)\r\n'
+    const r = restrictWindowsAcl('X', true, exec, { USERNAME: 'demo', USERDOMAIN: 'PC' })
+    assert.equal(r.ok, false)
+    assert.match(r.warning ?? '', /non restreinte après icacls.*PC\\invite/)
+  })
+  test('privateTmp (Windows) : icacls en échec → erreur, aucun dossier laissé', { skip: process.platform !== 'win32' }, () => {
+    const parent = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-prive-'))
+    const saved = { TEMP: process.env['TEMP'], USERNAME: process.env['USERNAME'] }
     try {
+      Object.assign(process.env, { TEMP: parent, USERNAME: 'compte-absent-token-ledger' })
+      assert.throws(() => privateTmp('essai-'))
+      assert.deepEqual(readdirSync(parent), [])
+    } finally {
+      Object.assign(process.env, saved)
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+  test('réel (Windows) : dossier token-ledger restreint à l’utilisateur, vérifié par icacls', { skip: process.platform !== 'win32' }, () => {
+    const parent = privateTmp('token-ledger-acl-')
+    const home = path.join(parent, 'token-ledger')
+    try {
+      const grant = spawnSync(findProgram('icacls') ?? '', [parent, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { encoding: 'utf8' }) // accès hérité par home, à retirer
+      assert.equal(grant.status, 0, grant.stderr)
+      mkdirSync(home)
+      const before = parseIcacls(spawnSync(findProgram('icacls') ?? '', [home], { encoding: 'utf8' }).stdout, home)
+      assert.equal(before.length, 2, 'accès hérité du groupe Utilisateurs absent : le test ne prouverait rien')
       const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: path.join(home, 'vide') }
       const r = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
       assert.equal(r.status, 0, r.stderr)
@@ -355,7 +410,7 @@ describe('permissions Windows (ACL)', () => {
       assert.equal(aclRestricted(parseIcacls(fileAcl, db), principal, false), true, fileAcl)
       assert.equal(existsSync(path.join(home, 'token-ledger.log')), false) // aucun avertissement
     } finally {
-      rmSync(home, { recursive: true, force: true })
+      rmSync(parent, { recursive: true, force: true })
     }
   })
   test('réel (Windows) : icacls en échec → avertissement dans le journal, base créée quand même', { skip: process.platform !== 'win32' }, () => {

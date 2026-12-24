@@ -52,7 +52,12 @@ Aucune dépendance npm : Node ≥ 22.18 exécute le TypeScript directement et fo
 
 ## Installation
 
-Prérequis : **Node.js ≥ 22.18** dans le `PATH`. Aucune clé d'API ni variable d'environnement. Dans une session Claude Code (terminal) :
+Prérequis : Node.js dans le `PATH`, sans clé d'API ni variable d'environnement.
+
+- **Minimum pour fonctionner** : Node.js 22.18.0.
+- **Recommandé pour la sécurité** : 22.24.0, 24.24.0 ou 26.15.1, ou plus récent dans la même branche. Avec Node 26, n'utilisez pas de version antérieure à 26.15.1.
+
+Dans une session Claude Code (terminal) :
 
 ```
 /plugin marketplace add maldonae/mods-claude-code
@@ -385,8 +390,8 @@ Le schéma est versionné (`meta.schema_version` = 3). Une base en version 2 est
 - Seuls des **compteurs et métadonnées** sont stockés : ids, dates, modèles, tokens, coûts, types d'événements, références (n° de PR, sha, branche), titres tronqués à 150 caractères avec masquage des secrets évidents (clés `sk-…`, `ghp_…`, JWT, `password=…`, identifiants dans une URL). **Jamais** le contenu des prompts, réponses ou fichiers.
 - **Unix / macOS** : base `~/.claude/token-ledger/ledger.db` et ses fichiers `-journal`/`-wal`/`-shm` en `600`, dossier en `700`.
 - **Windows** (`chmod` n'y a pas d'effet réel) : à chaque ouverture de la base, `icacls` est lancé **sans shell** (arguments en tableau, utilisateur lu dans `USERNAME` et `USERDOMAIN`) sur le dossier `token-ledger` : héritage retiré (`/inheritance:r`) et contrôle total accordé au **seul utilisateur courant** (`/grant:r DOMAINE\utilisateur:(OI)(CI)F`), puis l'ACL est **relue avec icacls** pour vérifier qu'elle ne contient plus que cet utilisateur.
-  - **Garanti** quand la vérification réussit : le dossier et tous les fichiers qu'il contient (base, `-journal`, `-wal`, `-shm`, journal d'erreurs, cache de la statusline, copies des YAML) n'ont qu'une entrée d'ACL, celle de l'utilisateur ; `SYSTEM`, `Administrateurs` et les autres comptes perdent leur accès explicite.
-  - **Non garanti** : un administrateur peut toujours reprendre la propriété du dossier ; un logiciel de sauvegarde qui s'exécute en `SYSTEM` ne pourra plus lire la base ; si `TOKEN_LEDGER_DB` pointe **hors** du dossier `token-ledger`, seul le fichier de la base est restreint (pas ses `-journal`/`-wal`, créés plus tard) et un avertissement est journalisé ; si `icacls` échoue ou si la vérification ne passe pas, un avertissement est écrit dans `token-ledger.log` et la base est créée quand même, avec les droits hérités du profil utilisateur.
+  - **Garanti** quand la vérification réussit : le dossier et tous les fichiers qu'il contient (base, `-journal`, `-wal`, `-shm`, journal d'erreurs, cache de la statusline, copies des YAML), tant qu'ils n'ont pas de droits ajoutés à la main, ne sont accessibles qu'à l'utilisateur ; les accès hérités de `SYSTEM`, d'`Administrateurs` et des autres comptes sont retirés.
+  - **Non garanti** : un administrateur peut toujours reprendre la propriété du dossier ; un logiciel de sauvegarde qui s'exécute en `SYSTEM` ne pourra plus lire la base ; si `TOKEN_LEDGER_DB` pointe **hors** du dossier `token-ledger`, seul le fichier de la base est restreint (pas ses `-journal`/`-wal`, créés plus tard) et un avertissement est journalisé ; si `icacls` échoue, les droits du dossier restent inchangés ; si la vérification ne passe pas, les accès hérités sont déjà retirés, mais les entrées explicites d'autres comptes restent. Dans les deux cas, un avertissement est écrit dans `token-ledger.log` et la base est utilisée quand même.
 - **Aucun appel réseau par défaut**, aucune télémétrie (voir « Accès réseau »).
 - Identifiants de session validés (`[A-Za-z0-9_-]`), branches et URLs filtrées, requêtes SQL paramétrées, export CSV protégé contre l'injection de formules.
 - Les slash commands n'acceptent qu'une liste blanche d'options.
@@ -438,9 +443,16 @@ Token Ledger n'ouvre lui-même aucune connexion, y compris pour les tarifs, lus 
 - Un projet renommé ou déplacé apparaît comme un nouveau projet (identifié par son chemin).
 - `git log` ne donne la branche que des commits en tête de branche ; le rattachement se fait alors par horodatage seul.
 
-### Défauts connus de la version 0.1.0
+### Défauts connus des versions 0.1.0 et 0.1.1
 
 Repérés en relecture, pas encore corrigés.
+
+**Droits Windows**
+
+- **Accès explicites non retirés** : seuls les accès hérités le sont. Si `SYSTEM`, `Administrateurs` ou un autre compte a une entrée explicite sur le dossier, elle reste en place et un avertissement est écrit dans `token-ledger.log`. Une entrée de refus déclenche aussi cet avertissement, alors qu'elle ne donne aucun accès.
+- **Journal vidé** : dans ce cas, l'avertissement s'ajoute à chaque ouverture de la base, y compris par la statusline quand le coût change. Au-delà de 1 Mo, `token-ledger.log` est vidé à l'écriture suivante, y compris les erreurs d'import qu'il contenait.
+- **Nom accentué** : si le chemin du dossier ou le nom d'utilisateur contient un accent, la vérification échoue à tort et écrit le même avertissement, avec le même effet sur le journal.
+- **Fichier ouvert à la main** : seuls les droits du dossier sont relus. Un accès ajouté directement sur `ledger.db` n'est pas signalé.
 
 **PR et commits**
 
