@@ -1,13 +1,13 @@
 // Statusline (lecture incrémentale) et hook SessionEnd (silencieux, code retour 0).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 
 import { loadPricing } from '../cli/lib/config.mts'
-import { aclRestricted, parseIcacls, restrictWindowsAcl, windowsPrincipal } from '../cli/lib/db.mts'
+import { aclRestricted, otherAccounts, parseIcacls, restrictWindowsAcl, standardSids, windowsPrincipal } from '../cli/lib/db.mts'
 import { findProgram } from '../cli/lib/program.mts'
 import { applyChunk, freshState, render } from '../cli/statusline.mts'
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
@@ -318,6 +318,82 @@ describe('permissions Windows (ACL)', () => {
     assert.equal(aclRestricted([['PC\\demo', '(I)(F)']], 'PC\\demo', true), false) // héritage encore actif
     assert.equal(aclRestricted([['PC\\demo', '(I)(F)']], 'PC\\demo', false), true) // fichier : héritage du dossier restreint
   })
+  // Sortie d'icacls simulée : noms d'un Windows français, et la même ACL en SDDL.
+  const USER = 'PC\\demo:(OI)(CI)(F)'
+  const SYSTEM = 'AUTORITE NT\\Système:(OI)(CI)(F)'
+  const ADMINS = 'BUILTIN\\Administrateurs:(OI)(CI)(F)'
+  const sddl = (...sids: string[]): string => `X\r\nD:PAI${sids.map(s => `(A;OICI;FA;;;${s})`).join('')}\r\n`
+  const fake = (states: [names: string[], sddl: string][]): { run: () => ReturnType<typeof restrictWindowsAcl>; grants: string[][] } => {
+    const grants: string[][] = []
+    let step = 0
+    const exec = (_file: string, args: readonly string[]): string => {
+      const [names, saved] = states[Math.min(step, states.length - 1)] ?? [[], '']
+      if (args[1] === '/save') writeFileSync(args[2] ?? '', saved, 'utf16le')
+      if (args.includes('/inheritance:r')) {
+        grants.push(args.slice(2))
+        step++
+      }
+      return `X ${names.join('\r\n  ')}\r\n`
+    }
+    return { run: () => restrictWindowsAcl('X', true, exec, { USERNAME: 'demo', USERDOMAIN: 'PC' }), grants }
+  }
+  const ME = 'S-1-5-21-1-2-3-1001'
+
+  test('SYSTEM et Administrators, reconnus par leur SID : normaux, rien n’est modifié', () => {
+    for (const [names, ids] of [[[SYSTEM, ADMINS, USER], ['SY', 'BA', ME]], [[SYSTEM, USER], ['S-1-5-18', ME]], [[ADMINS, USER], ['S-1-5-32-544', ME]], [[USER], [ME]]] as [string[], string[]][]) {
+      const f = fake([[names, sddl(...ids)]])
+      assert.deepEqual(f.run(), { ok: true, warning: null })
+      assert.deepEqual(f.grants, [])
+    }
+  })
+  test('accès hérités : l’héritage est coupé, SYSTEM et Administrators gardent les leurs, les autres non', () => {
+    const inherited = (s: string): string => s.replace(':', ':(I)')
+    const f = fake([[[inherited(SYSTEM), inherited(ADMINS), inherited('BUILTIN\\Utilisateurs:(OI)(CI)(R)'), inherited(USER)], sddl('SY', 'BA', 'BU', ME)], [[SYSTEM, ADMINS, USER], sddl('SY', 'BA', ME)]])
+    assert.deepEqual(f.run(), { ok: true, warning: null })
+    assert.deepEqual(f.grants, [['/grant:r', 'PC\\demo:(OI)(CI)F', '*S-1-5-18:(OI)(CI)(F)', '*S-1-5-32-544:(OI)(CI)(F)']])
+  })
+  test('autre compte avec un accès explicite : avertissement qui ne nomme que lui', () => {
+    const r = fake([[[SYSTEM, 'PC\\invite:(OI)(CI)(R)', ADMINS, USER], sddl('SY', 'S-1-5-21-1-2-3-1002', 'BA', ME)]]).run()
+    assert.deepEqual(r, { ok: false, warning: 'ACL de X : accès encore donné à PC\\invite' })
+  })
+  test('dossier et compte accentués, abîmés par la page de codes : utilisateur reconnu', () => {
+    const aces = parseIcacls('C:\\Users\\Jos\uFFFD\\token-ledger PC\\Jos\uFFFD:(OI)(CI)(F)\r\n', 'C:\\Users\\José\\token-ledger')
+    assert.deepEqual(aces, [['PC\\Jos\uFFFD', '(OI)(CI)(F)']])
+    assert.deepEqual(otherAccounts(aces, 'PC\\José'), [])
+    assert.deepEqual(otherAccounts(aces, 'PC\\Jose'), ['PC\\Jos\uFFFD'])
+  })
+  test('autre compte refusé (DENY) : pas d’accès, pas d’avertissement', () => {
+    assert.deepEqual(fake([[['PC\\invite:(OI)(CI)(DENY)(F)', USER], sddl('S-1-5-21-1-2-3-1002', ME)]]).run(), { ok: true, warning: null })
+  })
+  test('faux nom « SYSTEM » ou SDDL qui ne correspond pas : traité comme un autre compte', () => {
+    assert.equal(fake([[['PC\\SYSTEM:(OI)(CI)(F)', USER], sddl('S-1-5-21-1-2-3-1002', ME)]]).run().ok, false)
+    assert.deepEqual(otherAccounts(parseIcacls(`X ${SYSTEM}\r\n  ${USER}`, 'X'), 'PC\\demo', ['S-1-5-18']), ['AUTORITE NT\\Système'])
+    assert.deepEqual(standardSids(sddl('SY', ME, 'BA')), ['S-1-5-18', null, 'S-1-5-32-544'])
+  })
+  test('réel (Windows) : comptes standards gardés, autre compte signalé', { skip: process.platform !== 'win32' }, () => {
+    const parent = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-acl-'))
+    const icacls = (...args: string[]): string => spawnSync(findProgram('icacls') ?? '', args, { encoding: 'utf8' }).stdout
+    const sids = (dir: string): string[] => {
+      const file = path.join(parent, 'acl.txt')
+      icacls(dir, '/save', file, '/q')
+      return standardSids(readFileSync(file, 'utf16le')).filter(s => s !== null).sort()
+    }
+    try {
+      const me = windowsPrincipal() ?? ''
+      icacls(parent, '/inheritance:r', '/grant:r', `${me}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)R')
+      const dir = path.join(parent, 'hérité')
+      mkdirSync(dir)
+      assert.deepEqual(restrictWindowsAcl(dir, true), { ok: true, warning: null }) // Utilisateurs, hérité, est retiré
+      assert.deepEqual(sids(dir), ['S-1-5-18', 'S-1-5-32-544'])
+      icacls(dir, '/grant', '*S-1-5-32-545:(OI)(CI)R')
+      const r = restrictWindowsAcl(dir, true)
+      assert.equal(r.ok, false)
+      assert.match(r.warning ?? '', /accès encore donné à BUILTIN\\[^,]+$/)
+      assert.deepEqual(sids(dir), ['S-1-5-18', 'S-1-5-32-544'])
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
   test('principal : USERDOMAIN\\USERNAME, sans expansion « %USERNAME% »', () => {
     assert.equal(windowsPrincipal({ USERNAME: 'demo', USERDOMAIN: 'PC' }), 'PC\\demo')
     assert.equal(windowsPrincipal({ USERNAME: 'demo' }), 'demo')
@@ -326,14 +402,15 @@ describe('permissions Windows (ACL)', () => {
   })
   test('icacls appelé sans shell, arguments en tableau ; échec → avertissement, jamais d’exception', () => {
     const calls: string[][] = []
-    let state = 'BUILTIN\\Administrateurs:(I)(F)'
+    let state = 'BUILTIN\\Utilisateurs:(I)(R)'
     const exec = (file: string, args: readonly string[]): string => {
       calls.push([file, ...args])
+      if (args[1] === '/save') writeFileSync(args[2] ?? '', 'X\r\nD:(A;ID;FR;;;BU)\r\n', 'utf16le')
       if (args.includes('/inheritance:r')) state = 'PC\\demo:(OI)(CI)(F)'
       return `X ${state}`
     }
     assert.deepEqual(restrictWindowsAcl('X', true, exec, { USERNAME: 'demo', USERDOMAIN: 'PC' }), { ok: true, warning: null })
-    assert.deepEqual(calls[1], ['icacls', 'X', '/inheritance:r', '/grant:r', 'PC\\demo:(OI)(CI)F'])
+    assert.deepEqual(calls[2], ['icacls', 'X', '/inheritance:r', '/grant:r', 'PC\\demo:(OI)(CI)F'])
     const failing = (): string => {
       throw new Error('spawn icacls ENOENT')
     }
@@ -341,18 +418,24 @@ describe('permissions Windows (ACL)', () => {
     assert.equal(r.ok, false)
     assert.match(r.warning ?? '', /icacls a échoué/)
   })
-  test('réel (Windows) : dossier token-ledger restreint à l’utilisateur, vérifié par icacls', { skip: process.platform !== 'win32' }, () => {
+  test('réel (Windows) : dossier token-ledger fermé aux autres comptes, vérifié par icacls', { skip: process.platform !== 'win32' }, () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-acl-'))
     try {
       const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: path.join(home, 'vide') }
       const r = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
       assert.equal(r.status, 0, r.stderr)
       const principal = windowsPrincipal() ?? ''
-      const dirAcl = spawnSync(findProgram('icacls') ?? '', [home], { encoding: 'utf8' }).stdout
-      assert.equal(aclRestricted(parseIcacls(dirAcl, home), principal, true), true, dirAcl)
+      const icacls = (...args: string[]): string => spawnSync(findProgram('icacls') ?? '', args, { encoding: 'utf8' }).stdout
+      const saved = path.join(home, 'acl.txt')
+      const sidsOf = (target: string): (string | null)[] => {
+        icacls(target, '/save', saved, '/q')
+        return standardSids(readFileSync(saved, 'utf16le'))
+      }
+      const dirAcl = icacls(home)
+      assert.equal(aclRestricted(parseIcacls(dirAcl, home), principal, true, sidsOf(home)), true, dirAcl)
       const db = path.join(home, 'ledger.db')
-      const fileAcl = spawnSync(findProgram('icacls') ?? '', [db], { encoding: 'utf8' }).stdout
-      assert.equal(aclRestricted(parseIcacls(fileAcl, db), principal, false), true, fileAcl)
+      const fileAcl = icacls(db)
+      assert.equal(aclRestricted(parseIcacls(fileAcl, db), principal, false, sidsOf(db)), true, fileAcl)
       assert.equal(existsSync(path.join(home, 'token-ledger.log')), false) // aucun avertissement
     } finally {
       rmSync(home, { recursive: true, force: true })
