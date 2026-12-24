@@ -3,7 +3,7 @@
 // Seul le processus enfant lancé par le test est arrêté, par son PID. « claude » n'est jamais lancé.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'node:test'
@@ -354,6 +354,40 @@ describe('journal conservé', () => {
       b.env['TOKEN_LEDGER_ICACLS'] = absent
       open(b)
       assert.equal(warnings(b).length, 3, b.log())
+    }))
+  test('avertissement de droits non écrit (journal en lecture seule) : réessayé à l’ouverture suivante', windowsOnly, () =>
+    box(b => {
+      const file = path.join(b.home, 'token-ledger.log')
+      const warned = path.join(b.home, 'droits-avertis.txt')
+      b.env['TOKEN_LEDGER_ICACLS'] = path.join(b.home, 'absent.exe')
+      writeFileSync(file, '')
+      chmodSync(file, 0o444)
+      try {
+        open(b)
+        assert.equal(b.log(), '', 'le journal devait refuser l’écriture : le test ne prouverait rien')
+        assert.equal(existsSync(warned), false, 'avertissement noté comme écrit alors qu’il ne l’est pas')
+      } finally {
+        chmodSync(file, 0o666)
+      }
+      open(b)
+      open(b)
+      assert.equal(warnings(b).length, 1, b.log())
+      assert.ok(existsSync(warned))
+    }))
+  test('avertissement de droits disparu du journal : réécrit une fois, sauf s’il est encore dans .1', windowsOnly, () =>
+    box(b => {
+      const file = path.join(b.home, 'token-ledger.log')
+      b.env['TOKEN_LEDGER_ICACLS'] = path.join(b.home, 'absent.exe')
+      open(b)
+      assert.equal(warnings(b).length, 1, b.log())
+      renameSync(file, `${file}.1`) // rotation : encore lisible dans .1
+      writeFileSync(file, 'journal neuf\n')
+      open(b)
+      assert.equal(warnings(b).length, 0, b.log())
+      writeFileSync(`${file}.1`, 'journal suivant\n') // deuxième rotation : il n'est plus nulle part
+      open(b)
+      open(b)
+      assert.equal(warnings(b).length, 1, b.log())
     }))
   test('erreur d’import toujours dans le journal après des avertissements répétés', windowsOnly, () =>
     box(b => {

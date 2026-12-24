@@ -1,11 +1,11 @@
 // Base SQLite locale (node:sqlite, intégré à Node ≥ 22.13).
 // Montants : entiers en micro-dollars (colonnes *_micro_usd). Tarifs : µ$ par million de tokens.
 // Permissions : 600 / dossier 700 (Unix) ; sous Windows, ACL du dossier restreinte à l'utilisateur (icacls).
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { ledgerHome } from './config.mts'
+import { ledgerHome, logPath } from './config.mts'
 import { appendLog } from './log.mts'
 import type { Pricing } from './pricing.mts'
 import { execProgram } from './program.mts'
@@ -224,17 +224,36 @@ export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = 
 }
 
 // Dernier avertissement de droits écrit dans le journal (ce texte seulement) : le même n'est pas répété
-// à chaque ouverture de la base.
+// à chaque ouverture de la base, tant qu'il est encore lisible à la fin du journal ou du précédent (.1).
+const LOG_TAIL_BYTES = 65_536
 const warnedPath = (): string => path.join(ledgerHome(), 'droits-avertis.txt')
+
+// Vrai si la ligne figure dans les derniers 64 Kio du fichier. Absent ou illisible : faux.
+function inLogTail(file: string, message: string): boolean {
+  try {
+    const fd = openSync(file, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const tail = Buffer.alloc(Math.min(size, LOG_TAIL_BYTES))
+      const read = readSync(fd, tail, 0, tail.length, size - tail.length)
+      return tail.subarray(0, read).includes(` ${message}\n`)
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
 
 function warnOnce(message: string): void {
   const file = warnedPath()
   try {
-    if (readFileSync(file, 'utf8') === message) return
+    if (readFileSync(file, 'utf8') === message && (inLogTail(logPath(), message) || inLogTail(`${logPath()}.1`, message))) return
   } catch {
     // aucun avertissement en cours
   }
   appendLog(message)
+  if (!inLogTail(logPath(), message)) return // écriture échouée (appendLog ne le dit pas) : nouvel essai à la prochaine ouverture
   try {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     writeFileSync(file, message, { mode: 0o600 })

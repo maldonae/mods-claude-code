@@ -242,12 +242,13 @@ Mesures indicatives sur un gros transcript (environ 30 Mo et une centaine de sou
 
 `~/.claude/token-ledger/token-ledger.log` reçoit les échecs d'import de la CLI (avec `--log-errors`, que le mod passe toujours) et du hook, avec l'identifiant de session et la cause. Si Node ne démarre pas, le mod écrit la ligne lui-même. **Aucun contenu de transcript n'y est écrit** : la cause se limite à un code système ou SQLite, à un nom d'erreur, ou au message d'une étape qui ne lit pas de transcript (tarifs, motifs, ouverture de la base), avec au besoin le nom du fichier ou des modèles sans tarif (jeu de caractères restreint, sinon `?`).
 
-Sous Windows, il reçoit aussi les avertissements de droits (voir « Sécurité et vie privée »). Un avertissement est écrit une fois, puis de nouveau seulement si sa cause change ou s'il revient après des droits corrects. Le dernier est gardé dans `~/.claude/token-ledger/droits-avertis.txt` : même texte que dans le journal, sans contenu de transcript.
+Sous Windows, il reçoit aussi les avertissements de droits (voir « Sécurité et vie privée »). Un avertissement est écrit une fois, puis de nouveau seulement si sa cause change, s'il revient après des droits corrects, ou s'il ne figure plus dans les derniers 64 Kio de `token-ledger.log` ni de `token-ledger.log.1`. Si l'écriture échoue, elle est retentée à l'ouverture suivante de la base. Le dernier est gardé dans `~/.claude/token-ledger/droits-avertis.txt` : même texte que dans le journal, sans contenu de transcript.
 
 Au-delà de 1 Mo, la CLI et le hook renomment `token-ledger.log` en `token-ledger.log.1` à l'écriture suivante (le `.1` précédent est remplacé) et commencent un journal neuf : les erreurs d'import récentes restent lisibles. Limites connues :
 
-- Deux processus qui franchissent le seuil en même temps peuvent écraser le `.1` qu'ils viennent de créer : seul un ancien journal est perdu.
+- Deux processus qui franchissent le seuil en même temps peuvent écraser le `.1` qu'ils viennent de créer : tout son contenu est perdu, y compris les erreurs d'import récentes, pas seulement un ancien journal.
 - Quand Node ne démarre pas, la ligne écrite par le mod lui-même ne suit pas cette rotation : au-delà de 1 Mo, elle remplace encore le contenu de `token-ledger.log`.
+- Si le renommage échoue en permanence (par exemple si `token-ledger.log.1` est un dossier ou reste verrouillé), les lignes continuent de s'ajouter à `token-ledger.log`, qui grossit alors sans limite.
 
 `ingest --session` renvoie le code **3** quand la session n'a pas encore de transcript. Ce n'est pas un échec : rien n'est journalisé et les commandes `/ledger*` affichent « Session pas encore enregistrée. »
 
