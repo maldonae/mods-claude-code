@@ -50,7 +50,9 @@ Après l'installation, fermez la session Claude Code **et** VS Code, puis rouvre
 - **Claude Code** en terminal, récent : ces plugins sont des *mods* (modules de hooks TypeScript chargés par Claude Code). Testés avec Claude Code **2.1.310** sous Windows 11.
 - `git`, pour que Claude Code clone la marketplace. Dépôt public : aucun compte GitHub nécessaire. Sans clé SSH GitHub, si l'ajout échoue, définissez `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1`.
 - **Aucune clé d'API, aucune variable d'environnement, aucun serveur MCP** : cap, pen, relay et refactor utilisent le modèle de votre session Claude Code.
-- **Node.js ≥ 22.18** dans le `PATH`, pour token-ledger seulement (testé avec Node.js 24 et Claude Code 2.1.357 sous Windows 11).
+- **Node.js** dans le `PATH`, pour token-ledger seulement (testé avec Node.js 24 et Claude Code 2.1.357 sous Windows 11) :
+  - **Minimum pour fonctionner** : Node.js 22.18.0.
+  - **Recommandé pour la sécurité** : 22.24.0, 24.24.0 ou 26.15.1, ou plus récent dans la même branche. Avec Node 26, n'utilisez pas de version antérieure à 26.15.1.
 - Facultatif pour refactor : [Knip](https://knip.dev) dans le projet (`npm install -D knip`).
 
 ## Comportements à connaître
@@ -64,7 +66,7 @@ Après l'installation, fermez la session Claude Code **et** VS Code, puis rouvre
 | relay | 1 appel (copie de la conversation, sans outils) par relais confirmé | écrit `.claude/relay/relay-AAAA-MM-JJ-HHMM.md` dans le dossier courant, sans jamais écraser | aucun | seuil, état activé |
 | qa-guardian | aucun | lit `package.json` ; écrit `qa-report.md` uniquement sur `/qa --report` ; ne lit jamais `.env`, `*.key`, `*.pem` | `git` (lecture : diff, status), scripts `test` et `lint` du projet via pnpm, yarn ou npm, avant chaque `git commit` lancé par Claude et sur `/qa` | non |
 | refactor | aucun appel direct : `/refactor` soumet l'analyse puis chaque étape comme un message à votre session (tours ordinaires) | lit `package.json` et les fichiers modifiés (recherche de secrets) ; n'écrit rien lui-même | aucun (Claude lance `npx knip` et les tests par Bash) | non |
-| token-ledger | aucun | lit les transcripts de `~/.claude/projects` ; écrit dans `~/.claude/token-ledger/` (base SQLite, journal, verrou), dont l'accès est réservé à votre compte | `node` (CLI du mod), dont un processus détaché à la fermeture (import) et au démarrage (rattrapage) ; `git log` en lecture ; `icacls` sous Windows ; `gh`/`glab` seulement si vous l'activez | non (base séparée, conservée après désinstallation) |
+| token-ledger | aucun | lit les transcripts de `~/.claude/projects` ; écrit dans `~/.claude/token-ledger/` (base SQLite, journal, verrou), fermé aux autres comptes que le vôtre, `SYSTEM` et les administrateurs | `node` (CLI du mod), dont un processus détaché à la fermeture (import) et au démarrage (rattrapage) ; `git log` en lecture ; `icacls` sous Windows ; `gh`/`glab` seulement si vous l'activez | non (base séparée, conservée après désinstallation) |
 
 - Les appels au modèle consomment votre quota Claude Code ; aucune donnée n'est envoyée ailleurs.
 - Rien n'est jamais envoyé à votre place : cap et pen **remplissent** le champ, vous validez avec Entrée.

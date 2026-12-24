@@ -52,7 +52,12 @@ Aucune dépendance npm : Node ≥ 22.18 exécute le TypeScript directement et fo
 
 ## Installation
 
-Prérequis : **Node.js ≥ 22.18** dans le `PATH`. Aucune clé d'API ni variable d'environnement. Dans une session Claude Code (terminal) :
+Prérequis : Node.js dans le `PATH`, sans clé d'API ni variable d'environnement.
+
+- **Minimum pour fonctionner** : Node.js 22.18.0.
+- **Recommandé pour la sécurité** : 22.24.0, 24.24.0 ou 26.15.1, ou plus récent dans la même branche. Avec Node 26, n'utilisez pas de version antérieure à 26.15.1.
+
+Dans une session Claude Code (terminal) :
 
 ```
 /plugin marketplace add maldonae/mods-claude-code
