@@ -21,7 +21,8 @@ pr_create:
     - glab mr create
     - hub pull-request
   # Sans URL de PR dans la sortie, ces marqueurs signalent un échec.
-  # La PR citée par le message « already exists » de gh ou glab n'est jamais comptée, même avec son URL.
+  # Après un message « already exists » de gh, GitHub ou glab, aucune URL de la sortie n'est comptée : une PR ne l'est
+  # que si Claude Code signale sa création.
   failure_markers:
     - already exists
     - "error:"

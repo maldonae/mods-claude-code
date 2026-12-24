@@ -446,9 +446,9 @@ Repérés en relecture, pas encore corrigés.
 
 - **Fusion manquée** : si la session qui fusionne une PR est importée avant celle qui l'a créée, l'état reste « inconnu ». `token-ledger ingest --all --force` le corrige en général.
 - **PR de même numéro dans deux dépôts** : créées depuis le même dossier de projet, elles sont confondues ; la dernière importée remplace l'autre.
-- **Fausse PR signalée par Claude Code** : `gitOperation.pr` est repris tel quel. Claude Code peut l'annoncer à tort, par exemple quand une recherche contient `gh pr create` et affiche l'URL d'une PR.
+- **Fausse PR signalée par Claude Code** : `gitOperation.pr` est repris tel quel. Claude Code peut l'annoncer à tort, par exemple quand une recherche contient `gh pr create` et affiche l'URL d'une PR. Ce signal l'emporte aussi sur un message « already exists » : s'il est faux, la PR existante est comptée.
 - **« Commits Claude (git) » surestimé** après un `git commit --amend`, un rebase ou la suppression d'une branche : les anciens commits restent comptés.
-- **Plusieurs PR créées par une même commande** : seule la première est comptée.
+- **Plusieurs PR créées par une même commande** : seule la première est comptée. Si l'une d'elles existait déjà (message « already exists »), aucune URL de la sortie n'est comptée, même celle d'une PR vraiment créée, sauf si Claude Code signale la création.
 
 **Lecture des commandes**
 

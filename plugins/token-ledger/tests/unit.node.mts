@@ -425,7 +425,7 @@ describe('détecteurs d’activité', () => {
     const custom = { ...cfg, prCreate: [toPattern('/^mon-outil .*--pr/')] }
     assert.deepEqual([isPrCreate(custom, 'cd x; mon-outil --pr'), isPrCreate(custom, 'echo "mon-outil --pr"')], [true, false])
   })
-  test('succès / échec d’une création de PR, dont deux dans une commande', () => {
+  test('succès / échec d’une création de PR', () => {
     const exists = 'a pull request for branch "x" into branch "main" already exists:\nhttps://github.com/a/b/pull/12\n'
     assert.deepEqual(prCreateOutcome(cfg, false, exists, null), { ok: false, pr: null })
     const op = (number: number): Parameters<typeof prCreateOutcome>[3] => ({ pr: { number, url: `https://github.com/a/b/pull/${number}`, action: 'created' } })
@@ -433,10 +433,11 @@ describe('détecteurs d’activité', () => {
     const quoted = 'abc1234 fix: handle pull request already exists\nhttps://github.com/a/b/pull/14'
     assert.equal(prCreateOutcome(cfg, false, quoted, null).pr?.number, 14)
     assert.equal(prCreateOutcome(cfg, false, quoted, op(14)).pr?.number, 14)
-    // Deux créations dans une commande, la première existait déjà : seule la seconde compte.
+    // Après « already exists », aucune URL ne compte, même celle d'une autre PR, sauf si Claude Code confirme la création.
     const two = `${exists}https://github.com/a/b/pull/15\n`
-    for (const o of [null, op(12), op(15)]) assert.equal(prCreateOutcome(cfg, false, two, o).pr?.number, 15)
-    assert.deepEqual(prCreateOutcome(cfg, false, `${exists}https://github.com/a/b/pull/12`, op(12)), { ok: false, pr: null })
+    for (const o of [null, { pr: { number: 15, url: 'https://github.com/a/b/pull/15' } }, { pr: { number: 15, action: 'merged' } }]) assert.deepEqual(prCreateOutcome(cfg, false, two, o), { ok: false, pr: null })
+    assert.equal(prCreateOutcome(cfg, false, two, op(15)).pr?.number, 15)
+    assert.equal(prCreateOutcome(cfg, true, two, op(15)).ok, false)
     assert.equal(prCreateOutcome(cfg, false, 'Another open merge request already exists for this source branch: !5\nhttps://gitlab.com/g/p/-/merge_requests/5', null).ok, false)
     assert.equal(prCreateOutcome(cfg, false, "fatal: a branch named 'x' already exists\nhttps://github.com/a/b/pull/13", null).pr?.number, 13)
     assert.equal(prCreateOutcome(cfg, true, 'https://github.com/a/b/pull/3', null).ok, false)

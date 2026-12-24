@@ -624,6 +624,45 @@ describe('motif de PR corrigé', () => {
   })
 })
 
+describe('message « already exists » : les URL de la sortie ne comptent pas', () => {
+  const url = (n: number): string => `https://github.com/a/b/pull/${n}`
+  const gh = 'a pull request for branch "x" into branch "main" already exists:'
+  const github = 'pull request create failed: GraphQL: A pull request already exists for acme:x. (createPullRequest)'
+  const ps51 = `${gh}\nAt line:1 char:1\n+ gh pr create --fill 2>&1\n    + CategoryInfo : NotSpecified\n${url(12)}\nfini`
+  type Case = [name: string, tool: 'Bash' | 'PowerShell', command: string, output: string, created?: number]
+  const prOf = async ([, name, command, content, created]: Case): Promise<(number | null)[]> => {
+    const at = path.join(tmp, 'existe.jsonl')
+    const gitOperation = created === undefined ? undefined : { pr: { number: created, url: url(created), action: 'created' } }
+    const lines = [
+      { type: 'assistant', sessionId: 'existe', cwd: tmp, timestamp: '2026-12-20T09:00:00.000Z', message: { id: 'm', content: [{ type: 'tool_use', id: 't', name, input: { command } }] } },
+      { type: 'user', sessionId: 'existe', cwd: tmp, timestamp: '2026-12-20T09:00:05.000Z', toolUseResult: { gitOperation }, message: { content: [{ type: 'tool_result', tool_use_id: 't', content }] } },
+    ]
+    writeFileSync(at, lines.map(o => `${JSON.stringify(o)}\n`).join(''))
+    return (await parseTranscript(at, prices, cfg)).events.filter(e => e.type === 'pr').map(e => e.prNumber)
+  }
+  const refused: Case[] = [
+    ['même numéro', 'Bash', 'gh pr create --fill || gh pr view 12', `${gh}\n${url(12)}\ntitle: x\nurl: ${url(12)}`],
+    ['numéros différents, corps qui cite #9', 'Bash', 'gh pr create --fill || gh pr view 12', `${gh}\n${url(12)}\nFollow-up to ${url(9)}`],
+    ['autre URL avant le message', 'Bash', 'gh pr list; gh pr create --fill', `${url(9)}\n${gh}\n${url(12)}`],
+    ['liste après la création', 'Bash', 'gh pr create --fill; gh pr list --json url', `${gh}\n${url(12)}\n[{"url":"${url(9)}"}]`],
+    ['texte avant le message, Bash', 'Bash', 'echo "Result: $(gh pr create --fill 2>&1)"', `Result: ${gh}\n${url(12)}`],
+    ['PowerShell 5.1, gh :', 'PowerShell', 'gh pr create --fill 2>&1; Write-Output fini', `gh : ${ps51}`],
+    ['PowerShell 5.1, gh.exe : et fins de ligne Windows', 'PowerShell', 'gh pr create --fill 2>&1; Write-Output fini', `gh.exe : ${ps51}`.replaceAll('\n', '\r\n')],
+    ['message de GitHub, Bash', 'Bash', 'gh pr create --head acme:x --fill || gh pr view 12 --json url', `${github}\n${url(12)}`],
+    ['message de GitHub, PowerShell', 'PowerShell', 'gh pr create --fill 2>&1; gh pr view 12', `gh : ${github}\n${url(12)}`],
+    ['limite connue : deux créations, la première existait', 'Bash', 'gh pr create -H a; gh pr create -H b', `${gh}\n${url(12)}\n${url(15)}`],
+  ]
+  const counted: Case[] = [
+    ['création confirmée par Claude Code, Bash', 'Bash', 'gh pr create -H a; gh pr create -H b', `${gh}\n${url(12)}\n${url(15)}`, 15],
+    ['création confirmée par Claude Code, PowerShell', 'PowerShell', 'gh pr create -H a 2>&1; gh pr create -H b', `gh : ${ps51}\n${url(15)}`, 15],
+    ['titre de commit qui parle de PR existante', 'Bash', 'git log --oneline -1 && gh pr create --fill', `abc1234 fix: handle pull request already exists\n${url(14)}`],
+    ['branche git existante', 'Bash', 'git branch x; gh pr create --fill', `fatal: a branch named 'x' already exists\n${url(14)}`],
+    ['création simple, PowerShell', 'PowerShell', 'gh pr create --fill', url(14)],
+  ]
+  for (const c of refused) test(`non comptée : ${c[0]}`, async () => assert.deepEqual(await prOf(c), []))
+  for (const c of counted) test(`comptée : ${c[0]}`, async () => assert.deepEqual(await prOf(c), [c[4] ?? 14]))
+})
+
 describe('PR annoncée par deux sessions', () => {
   const url = 'https://github.com/acme/demo/pull/12'
   const dir = mkdtempSync(path.join(tmp, 'deux-'))
