@@ -390,7 +390,7 @@ Le schéma est versionné (`meta.schema_version` = 3). Une base en version 2 est
 - Seuls des **compteurs et métadonnées** sont stockés : ids, dates, modèles, tokens, coûts, types d'événements, références (n° de PR, sha, branche), titres tronqués à 150 caractères avec masquage des secrets évidents (clés `sk-…`, `ghp_…`, JWT, `password=…`, identifiants dans une URL). **Jamais** le contenu des prompts, réponses ou fichiers.
 - **Unix / macOS** : base `~/.claude/token-ledger/ledger.db` et ses fichiers `-journal`/`-wal`/`-shm` en `600`, dossier en `700`.
 - **Windows** (`chmod` n'y a pas d'effet réel) : à chaque ouverture de la base, `icacls` est lancé **sans shell** (arguments en tableau, utilisateur lu dans `USERNAME` et `USERDOMAIN`) sur le dossier `token-ledger` : héritage retiré (`/inheritance:r`) et contrôle total accordé au **seul utilisateur courant** (`/grant:r DOMAINE\utilisateur:(OI)(CI)F`), puis l'ACL est **relue avec icacls** pour vérifier qu'elle ne contient plus que cet utilisateur.
-  - **Garanti** quand la vérification réussit : le dossier et tous les fichiers qu'il contient (base, `-journal`, `-wal`, `-shm`, journal d'erreurs, cache de la statusline, copies des YAML) n'ont qu'une entrée d'ACL, celle de l'utilisateur ; `SYSTEM`, `Administrateurs` et les autres comptes perdent leur accès explicite.
+  - **Garanti** quand la vérification réussit : le dossier et tous les fichiers qu'il contient (base, `-journal`, `-wal`, `-shm`, journal d'erreurs, cache de la statusline, copies des YAML), tant qu'ils n'ont pas de droits ajoutés à la main, ne sont accessibles qu'à l'utilisateur ; les accès hérités de `SYSTEM`, d'`Administrateurs` et des autres comptes sont retirés.
   - **Non garanti** : un administrateur peut toujours reprendre la propriété du dossier ; un logiciel de sauvegarde qui s'exécute en `SYSTEM` ne pourra plus lire la base ; si `TOKEN_LEDGER_DB` pointe **hors** du dossier `token-ledger`, seul le fichier de la base est restreint (pas ses `-journal`/`-wal`, créés plus tard) et un avertissement est journalisé ; si `icacls` échoue ou si la vérification ne passe pas, un avertissement est écrit dans `token-ledger.log` et la base est créée quand même, avec les droits hérités du profil utilisateur.
 - **Aucun appel réseau par défaut**, aucune télémétrie (voir « Accès réseau »).
 - Identifiants de session validés (`[A-Za-z0-9_-]`), branches et URLs filtrées, requêtes SQL paramétrées, export CSV protégé contre l'injection de formules.
@@ -446,6 +446,12 @@ Token Ledger n'ouvre lui-même aucune connexion, y compris pour les tarifs, lus 
 ### Défauts connus des versions 0.1.0 et 0.1.1
 
 Repérés en relecture, pas encore corrigés.
+
+**Droits Windows**
+
+- **Accès explicites non retirés** : seuls les accès hérités le sont. Si `SYSTEM`, `Administrateurs` ou un autre compte a une entrée explicite sur le dossier, il garde son accès et un avertissement est écrit dans `token-ledger.log` à chaque ouverture de la base.
+- **Nom accentué** : si le chemin du dossier ou le nom d'utilisateur contient un accent, la vérification échoue à tort et écrit le même avertissement.
+- **Fichier ouvert à la main** : seuls les droits du dossier sont relus. Un accès ajouté directement sur `ledger.db` n'est pas signalé.
 
 **PR et commits**
 
