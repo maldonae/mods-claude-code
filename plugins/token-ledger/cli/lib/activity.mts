@@ -137,21 +137,38 @@ export function commitFromGitOp(op: GitOp | null): { sha: string; branch: string
   return { sha: c.sha.toLowerCase(), branch: typeof c.branch === 'string' ? cleanRef(c.branch) : null }
 }
 
-// « a pull request for branch … already exists: <URL> » : l'URL est celle d'une PR plus ancienne.
-const isExistingPr = (text: string): boolean =>
-  text.split('\n').some(l => {
-    const line = l.toLowerCase()
-    return line.includes('already exists') && (line.includes('pull request') || line.includes('merge request'))
-  })
+// Lit la sortie ligne par ligne. existing : PR citées par le message d'échec de gh (« a pull request for
+// branch … already exists: », URL sur la même ligne ou la suivante) ou de glab (« … already exists …: !12 »).
+// created : première autre URL de PR.
+function readPrOutput(text: string): { isExisting: boolean; existing: Set<number>; created: PrInfo | null } {
+  const existing = new Set<number>()
+  const others: PrInfo[] = []
+  let isExisting = false
+  let isUrlNext = false
+  for (const raw of text.split('\n')) {
+    const line = raw.trim().toLowerCase()
+    const isGh = line.startsWith('a pull request for branch') && line.includes('already exists')
+    const isGlab = line.includes('another open merge request already exists')
+    const pr = prFromText(raw)
+    if (isGh || isGlab) isExisting = true
+    if (pr?.number != null && (isGh || isGlab || isUrlNext)) existing.add(pr.number)
+    else if (pr) others.push(pr)
+    if (isGlab) for (const m of line.matchAll(/!(\d{1,9})/g)) existing.add(Number(m[1]))
+    isUrlNext = isGh && !pr
+  }
+  return { isExisting, existing, created: others.find(p => p.number === null || !existing.has(p.number)) ?? null }
+}
 
 // Une création de PR a-t-elle réussi ? Erreur d'outil ou PR déjà existante = échec ; sinon une URL ou
 // une opération git « created » prouve le succès ; à défaut, les marqueurs d'échec tranchent (pr : null, sans preuve).
 export function prCreateOutcome(cfg: ActivityConfig, isError: boolean, text: string, op: GitOp | null): { ok: boolean; pr: PrInfo | null } {
-  if (isError || isExistingPr(text)) return { ok: false, pr: null }
+  if (isError) return { ok: false, pr: null }
+  const out = readPrOutput(text)
   const fromOp = prFromGitOp(op)
-  if (fromOp && (fromOp.action === 'created' || fromOp.action === null)) return { ok: true, pr: fromOp }
-  const fromText = prFromText(text)
-  if (fromText) return { ok: true, pr: fromText }
+  const isOld = fromOp?.number != null && out.existing.has(fromOp.number)
+  if (fromOp && !isOld && (fromOp.action === 'created' || fromOp.action === null)) return { ok: true, pr: fromOp }
+  if (out.created) return { ok: true, pr: out.created }
+  if (out.isExisting) return { ok: false, pr: null }
   if (anyMatch(cfg.prFailureMarkers, text)) return { ok: false, pr: null }
   return { ok: true, pr: null }
 }
