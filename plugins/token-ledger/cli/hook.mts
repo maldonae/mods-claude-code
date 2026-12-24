@@ -3,7 +3,7 @@
 // Ne fait jamais échouer la session : code retour 0 dans tous les cas, erreurs dans le journal.
 import { reportInterrupted, SessionNotRecordedError } from './lib/journal.mts'
 import { appendLog as log } from './lib/log.mts'
-import { loggedIngest } from './token-ledger.mts'
+import { silenceSqliteNotice } from './lib/quiet.mts'
 
 // Délai court : le hook ne doit jamais ralentir la fin de session (timeout settings : 15 s).
 const HARD_TIMEOUT_MS = Number(process.env['TOKEN_LEDGER_HOOK_TIMEOUT_MS'] ?? 10_000)
@@ -31,6 +31,8 @@ async function run(): Promise<void> {
   const sessionId = typeof input.session_id === 'string' ? input.session_id : ''
   if (!/^[\w-]{1,100}$/.test(sessionId)) return log('import échoué, session (inconnue) : session_id absent ou invalide')
   current = sessionId
+  silenceSqliteNotice()
+  const { loggedIngest } = await import('./token-ledger.mts') // charge node:sqlite : après la ligne précédente
   const transcript = typeof input.transcript_path === 'string' && input.transcript_path.endsWith('.jsonl') ? input.transcript_path : undefined
   reportInterrupted()
   try {

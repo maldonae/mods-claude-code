@@ -2,8 +2,7 @@
 // Deux versions sont copiées dans une fausse arborescence de cache ; tout reste en dossier temporaire.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 
@@ -11,6 +10,7 @@ import { MOD_ROOT } from '../cli/lib/config.mts'
 import { openDb, SCHEMA_VERSION } from '../cli/lib/db.mts'
 import { origin, stableCommand } from '../cli/lib/install.mts'
 import { FIXTURE_ROOT, IDS } from './fixtures/make-fixtures.mts'
+import { privateTmp } from './fixtures/private-tmp.mts'
 
 let tmp = ''
 let home = '' // ~/.claude/token-ledger factice
@@ -49,7 +49,7 @@ const hook = (): ReturnType<typeof run> => run(inHome('lanceur.mjs'), ['hook'], 
 const silent = (r: ReturnType<typeof run>): void => assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''])
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'token-ledger-maj-')))
+  tmp = realpathSync(privateTmp('token-ledger-maj-'))
   home = path.join(tmp, 'claude', 'token-ledger')
   settings = path.join(tmp, 'claude', 'settings.json')
   mkdirSync(path.dirname(settings), { recursive: true })

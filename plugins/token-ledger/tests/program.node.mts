@@ -1,8 +1,7 @@
 // Programmes externes : un exécutable placé dans un projet n'est jamais lancé à la place du vrai.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { after, afterEach, before, describe, test } from 'node:test'
 
@@ -12,6 +11,7 @@ import { readGitCommits } from '../cli/lib/git.mts'
 import { refreshPlatform } from '../cli/lib/platform.mts'
 import { execProgram, findProgram, ProgramNotFoundError } from '../cli/lib/program.mts'
 import { runIngest } from '../cli/token-ledger.mts'
+import { privateTmp } from './fixtures/private-tmp.mts'
 
 const isWindows = process.platform === 'win32'
 const exe = (name: string): string => (isWindows ? `${name}.exe` : name)
@@ -34,7 +34,7 @@ function plant(dir: string, name: string): void {
 const git = (...args: string[]): string => String(execProgram('git', ['-C', project, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: 'pipe' }))
 
 before(() => {
-  tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'token-ledger-prog-')))
+  tmp = realpathSync(privateTmp('token-ledger-prog-'))
   project = path.join(tmp, 'projet')
   trace = path.join(tmp, 'trace')
   mkdirSync(project)
