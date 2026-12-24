@@ -624,6 +624,53 @@ describe('motif de PR corrigé', () => {
   })
 })
 
+describe('PR annoncée par deux sessions', () => {
+  const url = 'https://github.com/acme/demo/pull/12'
+  const dir = mkdtempSync(path.join(tmp, 'deux-'))
+  const write = (id: string, day: number, steps: [command: string, content: string, op?: unknown][]): string => {
+    const at = path.join(dir, `${id}.jsonl`)
+    const lines = steps.flatMap(([command, content, gitOperation], n) => [
+      { type: 'assistant', sessionId: id, cwd: dir, timestamp: `2026-12-${day}T09:0${n}:00.000Z`, message: { id: `${id}${n}`, content: [{ type: 'tool_use', id: `t${n}`, name: 'Bash', input: { command } }] } },
+      { type: 'user', sessionId: id, cwd: dir, timestamp: `2026-12-${day}T09:0${n}:05.000Z`, toolUseResult: { gitOperation }, message: { content: [{ type: 'tool_result', tool_use_id: `t${n}`, content }] } },
+    ])
+    writeFileSync(at, lines.map(o => `${JSON.stringify(o)}\n`).join(''))
+    return at
+  }
+  const rows = (db: DB): string[] => (db.prepare("SELECT p.ref, p.state, (SELECT COUNT(*) FROM activity_events e WHERE e.type = 'pr' AND e.ref = p.ref) AS events FROM pull_requests p ORDER BY p.ref").all() as { ref: string; state: string; events: number }[]).map(r => `${r.ref} ${r.state} ${r.events}`)
+  const falseClaim: [string, string, unknown] = ['grep -rn "gh pr create" .', url, { pr: { number: 12, url, action: 'created' } }]
+
+  test('la fausse annonce disparaît : la vraie PR et son état restent, quel que soit l’ordre', async () => {
+    const creator = write('createur', 20, [['gh pr create -t x', url]])
+    const merger = write('fusion', 21, [['gh pr merge 12', 'ok', { pr: { number: 12, action: 'merged' } }]])
+    const db = openDb(':memory:')
+    try {
+      await ingestFiles(db, [creator, write('bavarde', 22, [falseClaim]), merger], prices, cfg)
+      assert.deepEqual(rows(db), ['pr:#12 merged 1'])
+      const chatty = write('bavarde', 22, [['grep -rn "gh pr create" .', url]]) // n'annonce plus la PR
+      await ingestFiles(db, [creator, chatty, merger], prices, cfg) // seule la session modifiée est relue
+      assert.deepEqual(rows(db), ['pr:#12 merged 1'])
+      await ingestFiles(db, [merger, chatty, creator], prices, cfg, { force: true })
+      assert.deepEqual(rows(db), ['pr:#12 merged 1'])
+    } finally {
+      db.close()
+    }
+  })
+  test('fausse PR annoncée par une seule session : gardée tant que tout n’est pas relu, retirée ensuite', async () => {
+    const other = write('autre', 20, [['ls', 'x']])
+    const db = openDb(':memory:')
+    try {
+      await ingestFiles(db, [other, write('seule', 21, [falseClaim])], prices, cfg)
+      const fixed = write('seule', 21, [['grep -rn "gh pr create" .', url]])
+      await ingestFiles(db, [fixed], prices, cfg, { force: true })
+      assert.deepEqual(rows(db), ['pr:#12 unknown 1'])
+      await ingestFiles(db, [other, fixed], prices, cfg, { force: true })
+      assert.deepEqual(rows(db), [])
+    } finally {
+      db.close()
+    }
+  })
+})
+
 describe('liste vide', () => {
   const withDb = (fn: (db: DB) => void): void => {
     const db = openDb(path.join(mkdtempSync(path.join(tmp, 'vide-')), 'ledger.db'))

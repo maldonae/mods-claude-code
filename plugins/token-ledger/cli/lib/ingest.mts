@@ -133,6 +133,26 @@ export function storeClientUsage(db: DB, s: Pick<ParsedSession, 'sessionId' | 'i
   return true
 }
 
+const prRefs = (s: ParsedSession): Set<string> => new Set(s.events.filter(e => e.type === 'pr').map(e => e.ref))
+
+function deletePr(db: DB, projectId: number, ref: string): void {
+  db.prepare("DELETE FROM activity_events WHERE project_id = ? AND type = 'pr' AND ref = ?").run(projectId, ref)
+  db.prepare('DELETE FROM pull_requests WHERE project_id = ? AND ref = ?').run(projectId, ref)
+}
+
+// Réimport forcé : retire les PR qu'aucune session relue n'annonce plus (motif corrigé, fausse détection).
+// Rien n'est retiré si une session du projet a un transcript qui n'a pas été relu. Si un transcript a disparu,
+// une PR dont l'état est connu est gardée : cette session a pu la créer.
+function prunePrs(db: DB, projectId: number, read: ReadonlySet<string>, announced: ReadonlySet<string>): void {
+  const unread = (db.prepare('SELECT session_id, file_path FROM sessions WHERE project_id = ?').all(projectId) as { session_id: string; file_path: string | null }[]).filter(x => !read.has(x.session_id))
+  if (unread.some(x => x.file_path !== null && existsSync(x.file_path))) return
+  const prs = db.prepare('SELECT ref, state, created_session_id AS owner FROM pull_requests WHERE project_id = ?').all(projectId) as { ref: string; state: string; owner: string | null }[]
+  for (const pr of prs) {
+    const isKept = announced.has(`${projectId} ${pr.ref}`) || pr.owner === null || !read.has(pr.owner) || (unread.length > 0 && pr.state !== 'unknown')
+    if (!isKept) deletePr(db, projectId, pr.ref)
+  }
+}
+
 function store(db: DB, s: ParsedSession): number {
   const projectId = parentProjectId(db, s.parentSessionId) ?? upsertProject(db, projectPathOf(s))
   const duration = s.startedAt && s.endedAt ? Math.round((Date.parse(s.endedAt) - Date.parse(s.startedAt)) / 1000) : null
@@ -193,11 +213,15 @@ function store(db: DB, s: ParsedSession): number {
   }
 
   // Événements : ceux de cette session sont remplacés en bloc (relance = même résultat).
-  db.prepare("DELETE FROM activity_events WHERE session_id = ? AND source = 'transcript'").run(s.sessionId)
-  // PR que cette session n'annonce plus (motif corrigé, fausse détection) : retirées ; les autres gardent leur état.
-  const prRefs = new Set(s.events.filter(e => e.type === 'pr').map(e => e.ref))
-  const oldPrs = db.prepare('SELECT ref FROM pull_requests WHERE project_id = ? AND created_session_id = ?').all(projectId, s.sessionId) as { ref: string }[]
-  for (const { ref } of oldPrs) if (!prRefs.has(ref)) db.prepare('DELETE FROM pull_requests WHERE project_id = ? AND ref = ?').run(projectId, ref)
+  // Exception : une PR que cette session n'annonce plus. Une autre session, non relue ici, l'annonce peut-être :
+  // elle est gardée, et retirée au besoin par prunePrs. Une PR sans numéro ni URL n'appartient qu'à sa session.
+  const announced = prRefs(s)
+  db.prepare("DELETE FROM activity_events WHERE session_id = ? AND source = 'transcript' AND (type <> 'pr' OR project_id <> ?)").run(s.sessionId, projectId)
+  const oldPrs = db.prepare("SELECT ref FROM activity_events WHERE session_id = ? AND source = 'transcript' AND type = 'pr'").all(s.sessionId) as { ref: string }[]
+  for (const { ref } of oldPrs) {
+    if (announced.has(ref)) db.prepare("DELETE FROM activity_events WHERE project_id = ? AND type = 'pr' AND ref = ?").run(projectId, ref)
+    else if (ref.startsWith(`pr:${s.sessionId}:`)) deletePr(db, projectId, ref)
+  }
   const costs = attribute(s.events, s.requests.map(reqLite))
   const insEvent = db.prepare(
     `INSERT INTO activity_events(session_id, project_id, type, timestamp, ref, title, source, confidence, tokens_attributed, cost_attributed_micro_usd, own_tokens, own_cost_micro_usd, own_cost_approx, cost_approx, req_seq, branch, pr_number, commit_sha)
@@ -229,6 +253,8 @@ function store(db: DB, s: ParsedSession): number {
 export async function ingestFiles(db: DB, files: readonly string[], pricing: Pricing, cfg: ActivityConfig, opts: { force?: boolean } = {}): Promise<{ report: IngestReport; projects: Set<number> }> {
   const report = newReport()
   const projects = new Set<number>()
+  const read = new Set<string>()
+  const announced = new Set<string>() // « projet ref » des PR annoncées par les sessions relues
   const known = db.prepare('SELECT file_size, file_mtime_ms, project_id, parent_session_id FROM sessions WHERE file_path = ?')
   for (const file of files) {
     report.files++
@@ -244,13 +270,17 @@ export async function ingestFiles(db: DB, files: readonly string[], pricing: Pri
       const parsed = await parseTranscript(file, pricing, cfg)
       report.warnings += parsed.warnings
       for (const m of parsed.unknownModels) report.unknownModels.add(m)
-      projects.add(tx(db, () => store(db, parsed)))
+      const projectId = tx(db, () => store(db, parsed))
+      projects.add(projectId)
+      read.add(parsed.sessionId)
+      for (const ref of prRefs(parsed)) announced.add(`${projectId} ${ref}`)
       report.ingested++
     } catch (e) {
       report.errors.push(`${path.basename(file)} : ${e instanceof Error ? e.message : String(e)}`)
       report.causes.push(`${safeName(path.basename(file))} : ${safeCause(e)}`) // version journalisable, sans contenu
     }
   }
+  if (opts.force) tx(db, () => projects.forEach(id => prunePrs(db, id, read, announced)))
   return { report, projects }
 }
 
