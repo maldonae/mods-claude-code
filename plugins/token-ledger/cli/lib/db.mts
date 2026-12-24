@@ -1,8 +1,7 @@
 // Base SQLite locale (node:sqlite, intégré à Node ≥ 22.13).
 // Montants : entiers en micro-dollars (colonnes *_micro_usd). Tarifs : µ$ par million de tokens.
-// Permissions : 600 / dossier 700 (Unix) ; sous Windows, ACL du dossier fermée aux autres comptes (icacls).
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import os from 'node:os'
+// Permissions : 600 / dossier 700 (Unix) ; sous Windows, ACL du dossier restreinte à l'utilisateur (icacls).
+import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -168,10 +167,9 @@ CREATE TABLE IF NOT EXISTS statusline_costs (
 `
 
 // ── Windows : ACL ────────────────────────────────────────────────────────────
-// chmod n'a pas d'effet réel sous Windows. On retire l'héritage du dossier de la base et on y donne le
-// contrôle total à l'utilisateur courant (hérité par les fichiers : base, -journal, -wal, -shm, journal,
-// cache statusline), puis on relit l'ACL avec icacls. SYSTEM et Administrators gardent l'accès qu'ils
-// avaient : ce sont des comptes normaux de Windows. Tout autre compte qui a accès est signalé.
+// chmod n'a pas d'effet réel sous Windows. On retire l'héritage du dossier de la base et on n'y
+// laisse que l'utilisateur courant (contrôle total, hérité par les fichiers : base, -journal,
+// -wal, -shm, journal, cache statusline), puis on relit l'ACL avec icacls pour le vérifier.
 // Si le dossier n'est pas celui de Token Ledger (TOKEN_LEDGER_DB ailleurs), seul le fichier de
 // la base est restreint (les fichiers -journal/-wal ne sont alors pas couverts : avertissement).
 
@@ -186,59 +184,26 @@ export function windowsPrincipal(env: NodeJS.ProcessEnv = process.env): string |
   return domain && !/[\\/:*?"<>|]/.test(domain) ? `${domain}\\${user}` : user
 }
 
-// icacls écrit dans la page de codes de la console : lu en UTF-8, chaque accent devient « \uFFFD ».
-const fold = (s: string): string => s.replace(/[^\x20-\x7e]/g, '\uFFFD').toLowerCase()
-
 // Entrées d'ACL lues dans la sortie d'icacls : [principal, droits].
 export function parseIcacls(output: string, target: string): [string, string][] {
   const aces: [string, string][] = []
   for (const raw of output.split(/\r?\n/)) {
     let line = raw.trim()
-    if (fold(line).startsWith(fold(target))) line = line.slice(target.length).trim()
+    if (line.toLowerCase().startsWith(target.toLowerCase())) line = line.slice(target.length).trim()
     const m = /^(.+?):((?:\([^)]*\))+)$/.exec(line)
     if (m?.[1] && m[2]) aces.push([m[1].trim(), m[2]])
   }
   return aces
 }
 
-// SYSTEM et Administrators : SID fixes, alors que leurs noms changent avec la langue de Windows.
-const STANDARD_SIDS: Record<string, string> = { SY: 'S-1-5-18', 'S-1-5-18': 'S-1-5-18', BA: 'S-1-5-32-544', 'S-1-5-32-544': 'S-1-5-32-544' }
-
-// SID standard de chaque entrée d'une ACL au format SDDL (icacls /save), dans l'ordre d'icacls ; null : autre compte.
-export function standardSids(sddl: string): (string | null)[] {
-  const dacl = sddl.slice(sddl.indexOf('D:') + 2)
-  return [...dacl.matchAll(/\(([^()]*)\)/g)].map(m => STANDARD_SIDS[m[1]?.split(';')[5] ?? ''] ?? null)
-}
-
-const denied = (rights: string): boolean => rights.includes('(DENY)') || rights.includes('(N)')
-
-// Entrées qui donnent un accès à un compte autre que l'utilisateur, SYSTEM et Administrators.
-export function otherAccounts(aces: readonly [string, string][], principal: string, sids: readonly (string | null)[] = []): string[] {
-  const user = fold(principal)
+// Vrai si seule l'entrée de l'utilisateur subsiste (et, pour un dossier, sans héritage).
+export function aclRestricted(aces: readonly [string, string][], principal: string, isDir: boolean): boolean {
+  const user = principal.toLowerCase()
   const short = user.includes('\\') ? user.slice(user.indexOf('\\') + 1) : user
-  // Listes de longueurs différentes : la correspondance n'est pas sûre, aucun compte n'est reconnu comme standard.
-  const known = sids.length === aces.length ? sids : []
-  return aces.filter(([who, rights], i) => !denied(rights) && fold(who) !== user && fold(who) !== short && !known[i]).map(a => a[0])
-}
-
-// Vrai si aucun autre compte n'a accès (et, pour un dossier, sans héritage).
-export function aclRestricted(aces: readonly [string, string][], principal: string, isDir: boolean, sids: readonly (string | null)[] = []): boolean {
-  return aces.length > 0 && otherAccounts(aces, principal, sids).length === 0 && (!isDir || aces.every(a => !a[1].includes('(I)')))
-}
-
-type Acl = { aces: [string, string][]; sids: (string | null)[] }
-
-function readAcl(exec: Exec, icacls: string, target: string, principal: string): Acl {
-  const aces = parseIcacls(exec(icacls, [target]), target)
-  if (otherAccounts(aces, principal).length === 0) return { aces, sids: [] } // cas courant : pas de second appel
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-acl-lue-'))
-  try {
-    const saved = path.join(dir, 'acl.txt')
-    exec(icacls, [target, '/save', saved, '/q'])
-    return { aces, sids: standardSids(readFileSync(saved, 'utf16le')) }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  return aces.length > 0 && aces.every(([who, rights]) => {
+    const w = who.toLowerCase()
+    return (w === user || w === short) && (!isDir || !rights.includes('(I)'))
+  })
 }
 
 const secured = new Set<string>()
@@ -248,16 +213,10 @@ export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = 
   if (!principal) return { ok: false, warning: 'USERNAME absent ou invalide : ACL non restreinte' }
   const icacls = env['TOKEN_LEDGER_ICACLS'] || 'icacls'
   try {
-    const before = readAcl(exec, icacls, target, principal)
-    if (aclRestricted(before.aces, principal, isDir, before.sids)) return { ok: true, warning: null }
-    // /inheritance:r retire les entrées héritées : celles de SYSTEM et d'Administrators sont remises à l'identique.
-    const sameLength = before.sids.length === before.aces.length
-    const kept = before.aces.flatMap(([, rights], i) => (sameLength && before.sids[i] && rights.includes('(I)') && !denied(rights) ? [`*${before.sids[i]}:${rights.replace('(I)', '')}`] : []))
-    exec(icacls, [target, '/inheritance:r', '/grant:r', `${principal}:${isDir ? '(OI)(CI)F' : 'F'}`, ...kept])
-    const after = readAcl(exec, icacls, target, principal)
-    const others = otherAccounts(after.aces, principal, after.sids)
-    if (others.length > 0) return { ok: false, warning: `ACL de ${target} : accès encore donné à ${others.join(', ')}` }
-    if (!aclRestricted(after.aces, principal, isDir, after.sids)) return { ok: false, warning: `ACL de ${target} non restreinte après icacls` }
+    if (aclRestricted(parseIcacls(exec(icacls, [target]), target), principal, isDir)) return { ok: true, warning: null }
+    exec(icacls, [target, '/inheritance:r', '/grant:r', `${principal}:${isDir ? '(OI)(CI)F' : 'F'}`])
+    const after = parseIcacls(exec(icacls, [target]), target)
+    if (!aclRestricted(after, principal, isDir)) return { ok: false, warning: `ACL de ${target} non restreinte après icacls : ${after.map(a => a[0]).join(', ')}` }
     return { ok: true, warning: null }
   } catch (e) {
     return { ok: false, warning: `icacls a échoué sur ${target} : ${e instanceof Error ? e.message.split('\n')[0] : String(e)}` }
