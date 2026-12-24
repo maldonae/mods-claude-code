@@ -443,7 +443,7 @@ Token Ledger n'ouvre lui-même aucune connexion, y compris pour les tarifs, lus 
 - Un projet renommé ou déplacé apparaît comme un nouveau projet (identifié par son chemin).
 - `git log` ne donne la branche que des commits en tête de branche ; le rattachement se fait alors par horodatage seul.
 
-### Défauts connus de la version 0.1.0
+### Défauts connus des versions 0.1.0 et 0.1.1
 
 Repérés en relecture, pas encore corrigés.
 
