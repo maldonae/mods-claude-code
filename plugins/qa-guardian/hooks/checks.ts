@@ -154,12 +154,17 @@ export function worst(findings: readonly Finding[]): Report['level'] {
 // `git commit`, y compris `git -C dir commit` ou `git -c k=v commit`, pas `git log --grep commit`.
 // Une valeur peut être entre guillemets : `git -C "D:\Mes projets\api" commit`.
 const VALUE = String.raw`(?:"[^"]*"|'[^']*'|\S+)`
-const GIT_OPTS = String.raw`(?:\.exe)?((?:\s+(?:-[Cc]\s+${VALUE}|--?[\w-]+(?:=\S+)?))*)`
-const COMMIT = new RegExp(String.raw`\bgit${GIT_OPTS}\s+commit\b(.*)$`)
+// Windows ignore la casse (`Git`, `GIT.EXE`) ; un chemin complet finit par un guillemet : `& "C:\…\git.exe" commit`.
+const GIT = String.raw`\b[Gg][Ii][Tt](?:\.[Ee][Xx][Ee])?["']?`
+const GIT_OPTS = String.raw`((?:\s+(?:-[Cc]\s+${VALUE}|--?[\w-]+(?:=\S+)?))*)`
+const COMMIT = new RegExp(String.raw`${GIT}${GIT_OPTS}\s+commit\b(.*)$`)
 // Commandes qui changent l'index avant le commit, dans la même ligne (`git add -A && git commit`).
-const STAGES = new RegExp(String.raw`\bgit${GIT_OPTS}\s+(add|rm|mv|stage)\b`)
+const STAGES = new RegExp(String.raw`${GIT}${GIT_OPTS}\s+(add|rm|mv|stage)\b`)
 // `cd`, et ses équivalents PowerShell (insensibles à la casse).
-const CD = new RegExp(String.raw`^(?:cd|chdir|sl|Set-Location|Push-Location|pushd)\s+(?:-(?:Literal)?Path\s+)?(${VALUE})\s*$`, 'i')
+const CD = new RegExp(String.raw`^(cd|chdir|sl|Set-Location|Push-Location|pushd)\s+(?:-(?:Literal)?Path\s+)?(${VALUE})\s*$`, 'i')
+const POPD = /^(?:popd|Pop-Location)\b/i
+// Ligne coupée : « ` » en PowerShell, « \ » en Bash.
+const CONTINUATION = /[`\\]\r?\n/g
 const DASH_C = new RegExp(String.raw`-C\s+(${VALUE})`)
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 
@@ -217,16 +222,22 @@ function commitArgs(rest: string): CommitArgs {
 /**
  * Ce que `command` committerait : `staged` (l'index), `all` (`-a` ou des chemins nommés),
  * `worktree` (un `git add`/`rm`/`mv` le précède dans la même ligne, l'index n'est pas encore rempli).
- * `cwd` suit `cd dir &&` et `git -C dir`.
+ * `cwd` suit `cd dir &&`, `pushd dir … popd` et `git -C dir`.
  */
 export function commitIntent(command: string): CommitIntent {
   let cwd: string | undefined
   let hasStaged = false
-  for (const raw of command.split(/&&|\|\||;|\n/)) {
+  const pushed: (string | undefined)[] = []
+  for (const raw of command.replace(CONTINUATION, ' ').split(/&&|\|\||;|\n/)) {
     const part = raw.trim()
     const cd = CD.exec(part)
     if (cd) {
-      cwd = joinPath(cwd, unquote(cd[1] ?? ''))
+      if (/^push/i.test(cd[1] ?? '')) pushed.push(cwd)
+      cwd = joinPath(cwd, unquote(cd[2] ?? ''))
+      continue
+    }
+    if (POPD.test(part)) {
+      if (pushed.length > 0) cwd = pushed.pop()
       continue
     }
     if (STAGES.test(part)) hasStaged = true

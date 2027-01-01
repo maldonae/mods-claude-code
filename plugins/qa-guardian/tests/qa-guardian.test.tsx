@@ -257,6 +257,29 @@ test('syntaxe PowerShell : Set-Location, git.exe, if ($?), chemins avec espaces'
   expect(commitIntent("git commit -m @'\nfeat: x\n'@")).toEqual({ scope: 'staged' })
 })
 
+test('casse de git, chemin complet, ligne coupée', () => {
+  expect(commitIntent('Git commit -m x')).toEqual({ scope: 'staged' })
+  expect(commitIntent('GIT.EXE commit -m x')).toEqual({ scope: 'staged' })
+  expect(commitIntent('& "C:\\Program Files\\Git\\cmd\\git.exe" commit -m x')).toEqual({ scope: 'staged' })
+  expect(commitIntent('git `\n  commit -m x')).toEqual({ scope: 'staged' })
+  expect(commitIntent('git commit \\\n  -m x')).toEqual({ scope: 'staged' })
+})
+
+test('pushd / popd : le commit est vérifié dans le bon dossier', () => {
+  expect(commitIntent('pushd sub; npm test; popd; git commit -m x')).toEqual({ scope: 'staged' })
+  expect(commitIntent('cd a && pushd b && popd && git commit -m x')).toEqual({ scope: 'staged', cwd: 'a' })
+  expect(commitIntent('Push-Location sub; git commit -m x; Pop-Location')).toEqual({ scope: 'staged', cwd: 'sub' })
+})
+
+test('dossier non résolu : le commit est bloqué, pas laissé passer', async ($, on) => {
+  engine(on, { staged: [], diff: '', isNotGit: true })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+  expect(await $.tool.call({ tool: 'PowerShell', command: 'git commit -m "x"' })).toMatchObject({
+    deny: expect.stringContaining('dépôt git introuvable'),
+  })
+})
+
 test('PowerShell : un commit est vérifié comme avec Bash', async ($, on) => {
   const { ran } = engine(on, { staged: ['.env'], diff: '' })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
