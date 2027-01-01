@@ -307,7 +307,7 @@ test('--git-dir / --work-tree : le dépôt visé par la commande est celui véri
   expect(done).toMatchObject({ deny: expect.stringContaining('.env') })
   expect(raw[0]).toContain('--git-dir x.git --work-tree ../autre')
   const diffs = raw.filter(a => a.includes(' diff '))
-  expect(diffs.length > 0 && diffs.every(a => a.startsWith('git -C D:/autre --git-dir D:/depots/x.git '))).toBe(true)
+  expect(diffs.length > 0 && diffs.every(a => a.startsWith('git -C D:/autre --git-dir D:/depots/x.git --work-tree D:/autre '))).toBe(true)
 })
 
 test('commande non analysable : commit refusé sans rien lancer, sauf /qa off', async ($, on) => {

@@ -50,7 +50,8 @@ const inDir = ({ cwd }: Place, path: string): string => (cwd === undefined ? pat
 async function git($: EngineInterface, place: Place, args: readonly string[]): Promise<ProcessRunResult> {
   const where = [
     ...(place.cwd === undefined ? [] : ['-C', place.cwd]),
-    ...(place.gitDir === undefined ? [] : ['--git-dir', place.gitDir]),
+    // `--work-tree` répété : sans lui, un dépôt « bare » refuse `diff HEAD`.
+    ...(place.gitDir === undefined ? [] : ['--git-dir', place.gitDir, '--work-tree', place.cwd ?? '.']),
   ]
   return $.process.run(['git', ...where, '-c', 'core.quotePath=false', ...args])
 }
