@@ -263,6 +263,24 @@ describe('qa-guardian/hooks/checks.ts', () => {
     assert.deepEqual(commitIntent("cat > d.md <<'EOF'\ncd mon dossier\ngit commit -m x\nEOF"), { scope: 'staged' })
   })
 
+  test('commitIntent : un # au milieu d\'un mot ne commence pas un commentaire', () => {
+    for (const before of ['echo $(date)#1', 'echo ${x}#', 'echo \\ #', 'echo "a"#', 'echo $(echo \\ #)', 'echo $(echo $(a)#)']) {
+      assert.deepEqual(commitIntent(`${before}; git commit -am x`), { scope: 'all' }, before)
+    }
+    assert.deepEqual(commitIntent("(ls)# l'essai\ngit commit -m x"), { scope: 'staged' })
+  })
+
+  test('commitIntent : un heredoc exécuté reste refusé s\'il est illisible', () => {
+    for (const command of [
+      "bash <<'EOF'\ncd -\ngit commit -am x\nEOF",
+      "cat <<'EOF' | sh\ncd -\ngit commit -am x\nEOF",
+      'bash <<< "cd - ; git commit -am x"',
+    ]) {
+      const intent = commitIntent(command)
+      assert.ok(intent !== null && 'unclear' in intent, command)
+    }
+  })
+
   test('packageManager et scriptsOf', () => {
     assert.equal(packageManager({ pnpm: true, yarn: true }), 'pnpm')
     assert.equal(packageManager({ pnpm: false, yarn: true }), 'yarn')

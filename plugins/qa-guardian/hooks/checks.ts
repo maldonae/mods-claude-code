@@ -157,7 +157,9 @@ export type Shell = 'Bash' | 'PowerShell'
 type Word = { text: string; nested: string[] }
 /** Une commande simple, ou le début / la fin d'un sous-shell. */
 type Item = Word[] | '(' | ')'
-type Tokens = { items: Item[]; bodies: string[]; isOpen: boolean }
+/** Texte donné en entrée à une commande ; `isDocument` : rien n'indique qu'il soit exécuté. */
+type Body = { text: string; isDocument: boolean }
+type Tokens = { items: Item[]; bodies: Body[]; isOpen: boolean }
 
 const ESCAPE: Record<Shell, string> = { Bash: '\\', PowerShell: '`' }
 // En Bash, « \ » n'échappe ici que ces caractères : `cd D:\projets` garde ses séparateurs.
@@ -167,12 +169,13 @@ const HEREDOC =
   /(?<!<)<<(?!<)-?[ \t]*\\?(["']?)((?<=["'])[^"'\n]+|[^\s"'\\;|&<>()$`]+)\1([^\n]*)\n([\s\S]*?\n)??[ \t]*\2[ \t]*(?=\r?\n|\)|$)/
 
 /** Fin du commentaire qui commence en `i` (`#`, ou `<# … #>` en PowerShell) ; `i` si ce n'en est pas un. */
-function endOfComment(s: string, i: number, shell: Shell): number {
+function endOfComment(s: string, i: number, shell: Shell, isWordStart: boolean): number {
   if (shell === 'PowerShell' && s.startsWith('<#', i)) {
     const end = s.indexOf('#>', i + 2)
     return end < 0 ? s.length : end + 2
   }
-  if (s[i] !== '#' || (i > 0 && !/[\s;&|(){}]/.test(s[i - 1] ?? ''))) return i
+  // `$(date)#1` : au milieu d'un mot, `#` est un caractère ordinaire.
+  if (s[i] !== '#' || !isWordStart) return i
   const eol = s.indexOf('\n', i)
   return eol < 0 ? s.length : eol
 }
@@ -201,13 +204,15 @@ function endOfDouble(s: string, from: number, shell: Shell): number {
 function endOfParens(s: string, from: number, shell: Shell): number {
   let depth = 1
   let i = from
+  let escapedTo = -1 // une espace échappée ne termine pas le mot
   while (i < s.length) {
     const c = s[i]
     if (c === ESCAPE[shell]) {
       i += 2
+      escapedTo = i
       continue
     }
-    const afterComment = endOfComment(s, i, shell)
+    const afterComment = endOfComment(s, i, shell, i !== escapedTo && /[\s;&|(]/.test(s[i - 1] ?? ''))
     if (afterComment > i) {
       i = afterComment
       continue
@@ -255,15 +260,18 @@ function readQuoted(s: string, at: number, before: string, shell: Shell): Quoted
   return slice(s.indexOf("'", at + 1))
 }
 
+// Commandes qui exécutent leur entrée : `bash <<EOF`, `cat <<EOF | sh`.
+const RUNS_INPUT = /\b(ba|z|da|k|fi)?sh\b|\b(ssh|eval|source|xargs|pwsh|powershell|cmd|wsl|docker|python3?|node)\b/i
 // Mots suivis d'une parenthèse qui n'est pas une valeur.
 const PS_BLOCK = /^(if|elseif|while|until|for|foreach|switch|catch|param|function)$/i
 
 /** Découpe une ligne en commandes et en mots, guillemets résolus, redirections retirées. */
 function tokenize(command: string, shell: Shell): Tokens {
-  const bodies: string[] = []
+  const bodies: Body[] = []
   let s = command
   for (let m = HEREDOC.exec(s); shell === 'Bash' && m; m = HEREDOC.exec(s)) {
-    bodies.push(m[4] ?? '')
+    const line = s.slice(s.lastIndexOf('\n', m.index) + 1, m.index) + (m[3] ?? '')
+    bodies.push({ text: m[4] ?? '', isDocument: !RUNS_INPUT.test(line) })
     s = s.slice(0, m.index) + (m[3] ?? '') + s.slice(m.index + m[0].length)
   }
   const items: Item[] = []
@@ -283,7 +291,7 @@ function tokenize(command: string, shell: Shell): Tokens {
     // `"git com"'mit'` : les morceaux ne disent rien, l'ensemble si.
     if (word.nested.length > 1) word.nested.push(word.text)
     // `bash <<< "…"` : la cible n'est pas un argument, mais peut être une commande.
-    if (isTarget) bodies.push(...word.nested)
+    if (isTarget) bodies.push(...word.nested.map(text => ({ text, isDocument: false })))
     else words.push(word)
     isTarget = false
     word = null
@@ -311,7 +319,7 @@ function tokenize(command: string, shell: Shell): Tokens {
 
   while (i < s.length) {
     const c = s[i] ?? ''
-    const afterComment = endOfComment(s, i, shell)
+    const afterComment = endOfComment(s, i, shell, textSoFar() === null)
     if (afterComment > i) {
       i = afterComment
       continue
@@ -528,12 +536,12 @@ function findCommit({ items, bodies }: Tokens, shell: Shell, state: State, size:
   const subshells: Cwd[] = []
   // Commit trouvé dans un texte (`bash -c "…"`) : ne sert que si la ligne n'en contient pas un vrai.
   let inText: CommitIntent = null
-  const search = (text: string, isBody = false): void => {
+  const search = (text: string, isDocument = false): void => {
     if (text.length >= size || !/\bgit\b/i.test(text)) return
     const inner: State = { ...state }
     const found = findCommit(tokenize(text, shell), shell, inner, text.length)
     // Un heredoc est souvent un document qui cite un commit : illisible, on vérifie l'index plutôt que de refuser.
-    inText ??= isBody && found && 'unclear' in found ? { scope: 'staged' } : found
+    inText ??= isDocument && found && 'unclear' in found ? { scope: 'staged' } : found
     state.hasStaged ||= inner.hasStaged
   }
 
@@ -568,7 +576,7 @@ function findCommit({ items, bodies }: Tokens, shell: Shell, state: State, size:
     }
     for (const word of item) for (const text of word.nested) search(text)
   }
-  for (const text of bodies) search(text, true)
+  for (const { text, isDocument } of bodies) search(text, isDocument)
   return inText
 }
 
