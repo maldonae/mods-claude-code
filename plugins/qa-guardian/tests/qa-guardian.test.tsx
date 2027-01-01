@@ -40,6 +40,8 @@ type Repo = {
   isNotGit?: boolean
   untracked?: Record<string, string>
   isDiffTruncated?: boolean
+  /** Réponse de git à la résolution de --git-dir / --work-tree. */
+  resolved?: string
 }
 
 const PKG = JSON.stringify({ scripts: { test: 'vitest run', lint: 'oxlint' } })
@@ -56,6 +58,7 @@ const diffOf = (file: string, ...lines: string[]) =>
 function engine(on: On, repo: Repo) {
   const writes = new Map<string, string>()
   const ran: string[] = []
+  const raw: string[] = []
   const base = (p: string) => p.replace(/\\/g, '/').split('/').pop() ?? p
 
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -76,8 +79,10 @@ function engine(on: On, repo: Repo) {
     return { value: undefined } as never
   })
   on('process.run', (_$, e) => {
-    const argv = e.argv.join(' ').replace(' -c core.quotePath=false', '')
+    raw.push(e.argv.join(' '))
+    const argv = e.argv.join(' ').replace(' -c core.quotePath=false', '').replace(/ (-C|--git-dir|--work-tree) \S+/g, '')
     ran.push(argv)
+    if (argv.endsWith('--absolute-git-dir')) return out(repo.resolved ?? '', repo.resolved ? 0 : 128) as never
     if (argv.startsWith('git rev-parse')) return (repo.isNotGit ? out('', 128) : out('true')) as never
     if (argv.includes('--name-only') && /--cached|HEAD/.test(argv)) return out(repo.staged.join('\n')) as never
     if (argv === 'git diff --name-only') return out((repo.unstaged ?? []).join('\n')) as never
@@ -95,7 +100,7 @@ function engine(on: On, repo: Repo) {
     const { Text } = $.ui.resolve(e)
     return <Text>moteur</Text>
   })
-  return { writes, ran }
+  return { writes, ran, raw }
 }
 
 test('détecte un git commit, y compris -am et git -C', () => {
@@ -292,4 +297,26 @@ test('PowerShell : un commit est vérifié comme avec Bash', async ($, on) => {
   expect(await $.tool.call({ tool: 'PowerShell', command: 'git commit -m "x"' })).toMatchObject({
     deny: expect.stringContaining('.env'),
   })
+})
+
+test('--git-dir / --work-tree : le dépôt visé par la commande est celui vérifié', async ($, on) => {
+  const { raw } = engine(on, { staged: ['.env'], diff: '', resolved: 'D:/autre\nD:/depots/x.git\n' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+  const done = await $.tool.call({ tool: 'Bash', command: 'git --git-dir x.git --work-tree ../autre commit -m "x"' })
+  expect(done).toMatchObject({ deny: expect.stringContaining('.env') })
+  expect(raw[0]).toContain('--git-dir x.git --work-tree ../autre')
+  const diffs = raw.filter(a => a.includes(' diff '))
+  expect(diffs.length > 0 && diffs.every(a => a.startsWith('git -C D:/autre --git-dir D:/depots/x.git --work-tree D:/autre '))).toBe(true)
+})
+
+test('commande non analysable : commit refusé sans rien lancer, sauf /qa off', async ($, on) => {
+  const { ran } = engine(on, { staged: ['src/a.ts'], diff: '' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+  const call = { tool: 'Bash', command: 'cd - && git commit -m "x"' } as const
+  expect(await $.tool.call(call)).toMatchObject({ deny: expect.stringContaining('commande non analysable') })
+  expect(ran).toEqual([])
+  await $.command.run(run('off'))
+  expect(await $.tool.call(call)).toMatchObject({ result: {} })
 })
