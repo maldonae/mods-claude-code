@@ -32,7 +32,7 @@ Le résultat s'affiche dans une bande au-dessus du prompt : **vert** si tout est
 - Le contenu des fichiers `.env`, `*.key`, `*.pem` n'est jamais lu : ils sont exclus du diff analysé.
 - Les valeurs des secrets ne sont jamais recopiées (bande, rapport, message de refus) : seulement `fichier:ligne — type`.
 - Tests et lint passent par le gestionnaire détecté (pnpm, yarn, npm), sans shell, avec `CI=1`.
-- Seuls les commits lancés par Claude sont vérifiés, pas ceux tapés dans votre terminal.
+- Seuls les commits lancés par Claude (outils Bash et PowerShell) sont vérifiés, pas ceux tapés dans votre terminal.
 
 ## Installation
 

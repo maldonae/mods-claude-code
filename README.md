@@ -82,7 +82,7 @@ Chaque mod déclare un seul module, `hooks/hooks.json` → `hooks/register.tsx`,
 - jauge : `session.start`, `command.run`, `session.measure`, `tool.call` (relecture après l'appel, sans le modifier), `turn.complete`, `ui.render`
 - pen : `session.start`, `command.run`, `ui.render`
 - relay : `session.start`, `command.run`, `session.measure`, `ui.render`
-- qa-guardian : `session.start`, `command.run`, `tool.call` (Bash, sur `git commit` uniquement), `ui.render`
+- qa-guardian : `session.start`, `command.run`, `tool.call` (Bash et PowerShell, sur `git commit` uniquement), `ui.render`
 - refactor : `session.start`, `command.run`, `tool.call` (ses outils `mcp__refactor__plan` et `mcp__refactor__step` ; Edit, Write, NotebookEdit, Bash, PowerShell), `turn.start`, `turn.complete`, `ui.render` (bande et panneau)
 - token-ledger : `session.start`, `session.end`, `command.run`
 

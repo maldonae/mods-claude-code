@@ -10,6 +10,7 @@ const BAND = {
   component: 'AbovePrompt',
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 10,
     bodyColumns: 140,
@@ -238,4 +239,31 @@ test('/qa off laisse passer les commits sans rien lancer', async ($, on) => {
   expect((await $.command.run(run('off')))?.text).toContain('désactivé')
   expect(await $.tool.call({ tool: 'Bash', command: 'git commit -m "x"' })).toMatchObject({ result: {} })
   expect(ran).toEqual([])
+})
+
+test('syntaxe PowerShell : Set-Location, git.exe, if ($?), chemins avec espaces', () => {
+  expect(commitIntent('Set-Location packages\\api; git commit -m x')).toEqual({ scope: 'staged', cwd: 'packages\\api' })
+  expect(commitIntent('Set-Location -LiteralPath "D:\\Mes projets\\api"; git commit -m x')).toEqual({
+    scope: 'staged',
+    cwd: 'D:\\Mes projets\\api',
+  })
+  // `cd` vers un chemin Windows absolu, sans puis avec guillemets.
+  expect(commitIntent('cd D:\\projets\\api; git commit -m "x"')).toEqual({ scope: 'staged', cwd: 'D:\\projets\\api' })
+  expect(commitIntent('cd "D:\\projets\\api"; git commit -m "x"')).toEqual({ scope: 'staged', cwd: 'D:\\projets\\api' })
+  expect(commitIntent('& git.exe commit -m "x"')).toEqual({ scope: 'staged' })
+  expect(commitIntent('git add -A; if ($?) { git commit -m "x" }')).toEqual({ scope: 'worktree' })
+  expect(commitIntent('if ($?) { git commit -m "x" }')).toEqual({ scope: 'staged' })
+  expect(commitIntent('git -C "D:\\Mes projets\\api" commit -m x')).toEqual({ scope: 'staged', cwd: 'D:\\Mes projets\\api' })
+  expect(commitIntent("git commit -m @'\nfeat: x\n'@")).toEqual({ scope: 'staged' })
+})
+
+test('PowerShell : un commit est vérifié comme avec Bash', async ($, on) => {
+  const { ran } = engine(on, { staged: ['.env'], diff: '' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+  expect(await $.tool.call({ tool: 'PowerShell', command: 'git status' })).toMatchObject({ result: {} })
+  expect(ran).toEqual([])
+  expect(await $.tool.call({ tool: 'PowerShell', command: 'git commit -m "x"' })).toMatchObject({
+    deny: expect.stringContaining('.env'),
+  })
 })

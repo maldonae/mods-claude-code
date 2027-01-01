@@ -233,7 +233,7 @@ export const register: Register = on => {
     return { text: lines.join('\n') }
   })
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const intent = commitIntent(e.command)
     if (!intent || !(await read($, isEnabled))) return next(e)
 

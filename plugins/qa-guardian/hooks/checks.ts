@@ -152,11 +152,15 @@ export function worst(findings: readonly Finding[]): Report['level'] {
 }
 
 // `git commit`, y compris `git -C dir commit` ou `git -c k=v commit`, pas `git log --grep commit`.
-const GIT_OPTS = String.raw`((?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*)`
+// Une valeur peut être entre guillemets : `git -C "D:\Mes projets\api" commit`.
+const VALUE = String.raw`(?:"[^"]*"|'[^']*'|\S+)`
+const GIT_OPTS = String.raw`(?:\.exe)?((?:\s+(?:-[Cc]\s+${VALUE}|--?[\w-]+(?:=\S+)?))*)`
 const COMMIT = new RegExp(String.raw`\bgit${GIT_OPTS}\s+commit\b(.*)$`)
 // Commandes qui changent l'index avant le commit, dans la même ligne (`git add -A && git commit`).
 const STAGES = new RegExp(String.raw`\bgit${GIT_OPTS}\s+(add|rm|mv|stage)\b`)
-const CD = /^cd\s+("[^"]*"|'[^']*'|\S+)\s*$/
+// `cd`, et ses équivalents PowerShell (insensibles à la casse).
+const CD = new RegExp(String.raw`^(?:cd|chdir|sl|Set-Location|Push-Location|pushd)\s+(?:-(?:Literal)?Path\s+)?(${VALUE})\s*$`, 'i')
+const DASH_C = new RegExp(String.raw`-C\s+(${VALUE})`)
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 
 // Options de `git commit` dont la valeur est le jeton suivant (pas un chemin).
@@ -183,7 +187,8 @@ function commitArgs(rest: string): CommitArgs {
   let isValueNext = false
   let isAfterDashes = false
   for (const t of tokens) {
-    if (/^\d*[<>|]/.test(t)) break
+    // Redirection, tube, ou fin d'un bloc PowerShell `if ($?) { git commit … }`.
+    if (/^(\d*[<>|]|[})])/.test(t)) break
     if (isValueNext) {
       isValueNext = false
     } else if (isAfterDashes) {
@@ -227,7 +232,7 @@ export function commitIntent(command: string): CommitIntent {
     if (STAGES.test(part)) hasStaged = true
     const m = COMMIT.exec(part)
     if (!m) continue
-    const dir = /-C\s+(\S+)/.exec(m[1] ?? '')
+    const dir = DASH_C.exec(m[1] ?? '')
     if (dir) cwd = joinPath(cwd, unquote(dir[1] ?? ''))
     const args = commitArgs(m[2] ?? '')
     const scope: Scope = hasStaged ? 'worktree' : args.isAll || args.hasPaths ? 'all' : 'staged'
