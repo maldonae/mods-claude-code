@@ -152,11 +152,21 @@ export function worst(findings: readonly Finding[]): Report['level'] {
 }
 
 // `git commit`, y compris `git -C dir commit` ou `git -c k=v commit`, pas `git log --grep commit`.
-const GIT_OPTS = String.raw`((?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*)`
-const COMMIT = new RegExp(String.raw`\bgit${GIT_OPTS}\s+commit\b(.*)$`)
+// Une valeur peut être entre guillemets : `git -C "D:\Mes projets\api" commit`.
+const VALUE = String.raw`(?:"[^"]*"|'[^']*'|\S+)`
+// Windows ignore la casse (`Git`, `GIT.EXE`) ; un chemin complet finit par un guillemet : `& "C:\…\git.exe" commit`.
+const GIT = String.raw`\b[Gg][Ii][Tt](?:\.[Ee][Xx][Ee])?["']?`
+const GIT_OPTS = String.raw`((?:\s+(?:-[Cc]\s+${VALUE}|--?[\w-]+(?:=\S+)?))*)`
+const COMMIT = new RegExp(String.raw`${GIT}${GIT_OPTS}\s+commit\b(.*)$`)
 // Commandes qui changent l'index avant le commit, dans la même ligne (`git add -A && git commit`).
-const STAGES = new RegExp(String.raw`\bgit${GIT_OPTS}\s+(add|rm|mv|stage)\b`)
-const CD = /^cd\s+("[^"]*"|'[^']*'|\S+)\s*$/
+const STAGES = new RegExp(String.raw`${GIT}${GIT_OPTS}\s+(add|rm|mv|stage)\b`)
+// `cd`, et ses équivalents PowerShell (insensibles à la casse).
+const CD = new RegExp(String.raw`^(cd|chdir|sl|Set-Location|Push-Location|pushd)\s+(?:-(?:Literal)?Path\s+)?(${VALUE})\s*$`, 'i')
+const POPD = /^(?:popd|Pop-Location)\b/i
+export type Shell = 'Bash' | 'PowerShell'
+// Ligne coupée. En PowerShell, « \ » en fin de ligne n'est que la fin d'un chemin (`cd D:\projet\`).
+const CONTINUATION: Record<Shell, RegExp> = { Bash: /\\\r?\n/g, PowerShell: /`\r?\n/g }
+const DASH_C = new RegExp(String.raw`-C\s+(${VALUE})`)
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 
 // Options de `git commit` dont la valeur est le jeton suivant (pas un chemin).
@@ -183,7 +193,8 @@ function commitArgs(rest: string): CommitArgs {
   let isValueNext = false
   let isAfterDashes = false
   for (const t of tokens) {
-    if (/^\d*[<>|]/.test(t)) break
+    // Redirection, tube, ou fin d'un bloc PowerShell `if ($?) { git commit … }`.
+    if (/^(\d*[<>|]|[})])/.test(t)) break
     if (isValueNext) {
       isValueNext = false
     } else if (isAfterDashes) {
@@ -212,22 +223,26 @@ function commitArgs(rest: string): CommitArgs {
 /**
  * Ce que `command` committerait : `staged` (l'index), `all` (`-a` ou des chemins nommés),
  * `worktree` (un `git add`/`rm`/`mv` le précède dans la même ligne, l'index n'est pas encore rempli).
- * `cwd` suit `cd dir &&` et `git -C dir`.
+ * `cwd` suit `cd dir &&`, `pushd dir … popd` et `git -C dir`.
  */
-export function commitIntent(command: string): CommitIntent {
+export function commitIntent(command: string, shell: Shell = 'Bash'): CommitIntent {
   let cwd: string | undefined
   let hasStaged = false
-  for (const raw of command.split(/&&|\|\||;|\n/)) {
+  const pushed: (string | undefined)[] = []
+  for (const raw of command.replace(CONTINUATION[shell], ' ').split(/&&|\|\||;|\n/)) {
     const part = raw.trim()
     const cd = CD.exec(part)
     if (cd) {
-      cwd = joinPath(cwd, unquote(cd[1] ?? ''))
+      if (/^push/i.test(cd[1] ?? '')) pushed.push(cwd)
+      cwd = joinPath(cwd, unquote(cd[2] ?? ''))
       continue
     }
+    // Pas de `continue` : la suite de la ligne peut contenir le commit (`popd & git commit`).
+    if (POPD.test(part) && pushed.length > 0) cwd = pushed.pop()
     if (STAGES.test(part)) hasStaged = true
     const m = COMMIT.exec(part)
     if (!m) continue
-    const dir = /-C\s+(\S+)/.exec(m[1] ?? '')
+    const dir = DASH_C.exec(m[1] ?? '')
     if (dir) cwd = joinPath(cwd, unquote(dir[1] ?? ''))
     const args = commitArgs(m[2] ?? '')
     const scope: Scope = hasStaged ? 'worktree' : args.isAll || args.hasPaths ? 'all' : 'staged'

@@ -184,6 +184,13 @@ async function checkAll(
     const findings: Finding[] = []
     if (view) {
       findings.push(...view.problems, ...checkFiles(view.files, view.unstaged), ...scanLines(view.lines))
+    } else if (trigger === 'commit') {
+      // Dossier introuvable (`cd $dir`, `~`) ou pas encore un dépôt : rien n'a été vérifié, on ne laisse pas passer.
+      findings.push({
+        check: 'git',
+        level: 'block',
+        message: `dépôt git introuvable${cwd === undefined ? '' : ` dans ${cwd}`} : donner le chemin complet, sans variable ni ~ (ex. git -C "D:/projet" commit), et lancer git init à part`,
+      })
     } else {
       findings.push({ check: 'git', level: 'info', message: 'pas un dépôt git : seuls tests et lint sont vérifiés' })
     }
@@ -233,8 +240,8 @@ export const register: Register = on => {
     return { text: lines.join('\n') }
   })
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const intent = commitIntent(e.command)
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
+    const intent = commitIntent(e.command, e.tool)
     if (!intent || !(await read($, isEnabled))) return next(e)
 
     const done = await runQa($, intent.scope, 'commit', intent.cwd)
