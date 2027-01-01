@@ -163,8 +163,9 @@ const STAGES = new RegExp(String.raw`${GIT}${GIT_OPTS}\s+(add|rm|mv|stage)\b`)
 // `cd`, et ses équivalents PowerShell (insensibles à la casse).
 const CD = new RegExp(String.raw`^(cd|chdir|sl|Set-Location|Push-Location|pushd)\s+(?:-(?:Literal)?Path\s+)?(${VALUE})\s*$`, 'i')
 const POPD = /^(?:popd|Pop-Location)\b/i
-// Ligne coupée : « ` » en PowerShell, « \ » en Bash.
-const CONTINUATION = /[`\\]\r?\n/g
+export type Shell = 'Bash' | 'PowerShell'
+// Ligne coupée. En PowerShell, « \ » en fin de ligne n'est que la fin d'un chemin (`cd D:\projet\`).
+const CONTINUATION: Record<Shell, RegExp> = { Bash: /\\\r?\n/g, PowerShell: /`\r?\n/g }
 const DASH_C = new RegExp(String.raw`-C\s+(${VALUE})`)
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 
@@ -224,11 +225,11 @@ function commitArgs(rest: string): CommitArgs {
  * `worktree` (un `git add`/`rm`/`mv` le précède dans la même ligne, l'index n'est pas encore rempli).
  * `cwd` suit `cd dir &&`, `pushd dir … popd` et `git -C dir`.
  */
-export function commitIntent(command: string): CommitIntent {
+export function commitIntent(command: string, shell: Shell = 'Bash'): CommitIntent {
   let cwd: string | undefined
   let hasStaged = false
   const pushed: (string | undefined)[] = []
-  for (const raw of command.replace(CONTINUATION, ' ').split(/&&|\|\||;|\n/)) {
+  for (const raw of command.replace(CONTINUATION[shell], ' ').split(/&&|\|\||;|\n/)) {
     const part = raw.trim()
     const cd = CD.exec(part)
     if (cd) {
@@ -236,10 +237,8 @@ export function commitIntent(command: string): CommitIntent {
       cwd = joinPath(cwd, unquote(cd[2] ?? ''))
       continue
     }
-    if (POPD.test(part)) {
-      if (pushed.length > 0) cwd = pushed.pop()
-      continue
-    }
+    // Pas de `continue` : la suite de la ligne peut contenir le commit (`popd & git commit`).
+    if (POPD.test(part) && pushed.length > 0) cwd = pushed.pop()
     if (STAGES.test(part)) hasStaged = true
     const m = COMMIT.exec(part)
     if (!m) continue

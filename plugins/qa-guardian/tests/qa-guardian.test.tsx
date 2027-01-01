@@ -261,12 +261,15 @@ test('casse de git, chemin complet, ligne coupée', () => {
   expect(commitIntent('Git commit -m x')).toEqual({ scope: 'staged' })
   expect(commitIntent('GIT.EXE commit -m x')).toEqual({ scope: 'staged' })
   expect(commitIntent('& "C:\\Program Files\\Git\\cmd\\git.exe" commit -m x')).toEqual({ scope: 'staged' })
-  expect(commitIntent('git `\n  commit -m x')).toEqual({ scope: 'staged' })
+  expect(commitIntent('git `\n  commit -m x', 'PowerShell')).toEqual({ scope: 'staged' })
+  expect(commitIntent('cd D:\\projet\\\ngit commit -m x', 'PowerShell')).toEqual({ scope: 'staged', cwd: 'D:\\projet\\' })
   expect(commitIntent('git commit \\\n  -m x')).toEqual({ scope: 'staged' })
 })
 
 test('pushd / popd : le commit est vérifié dans le bon dossier', () => {
   expect(commitIntent('pushd sub; npm test; popd; git commit -m x')).toEqual({ scope: 'staged' })
+  expect(commitIntent('pushd sub; popd | Out-Null; git commit -m x', 'PowerShell')).toEqual({ scope: 'staged' })
+  expect(commitIntent('pushd sub; popd & git commit -m x')).toEqual({ scope: 'staged' })
   expect(commitIntent('cd a && pushd b && popd && git commit -m x')).toEqual({ scope: 'staged', cwd: 'a' })
   expect(commitIntent('Push-Location sub; git commit -m x; Pop-Location')).toEqual({ scope: 'staged', cwd: 'sub' })
 })

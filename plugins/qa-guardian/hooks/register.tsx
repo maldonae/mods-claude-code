@@ -241,7 +241,7 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
-    const intent = commitIntent(e.command)
+    const intent = commitIntent(e.command, e.tool)
     if (!intent || !(await read($, isEnabled))) return next(e)
 
     const done = await runQa($, intent.scope, 'commit', intent.cwd)
