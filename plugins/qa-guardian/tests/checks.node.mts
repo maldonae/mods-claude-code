@@ -151,6 +151,82 @@ describe('qa-guardian/hooks/checks.ts', () => {
     assert.equal(commitIntent('ls'), null)
   })
 
+  test('commitIntent : valeur entre guillemets après -c', () => {
+    assert.deepEqual(commitIntent('git -c user.name="E M" commit -m x'), { scope: 'staged' })
+    assert.deepEqual(commitIntent(`git -c 'user.name=E M' -c a.b=c commit -am x`, 'PowerShell'), { scope: 'all' })
+    assert.deepEqual(commitIntent('git -c user.name="E M" add . && git commit -m x'), { scope: 'worktree' })
+  })
+
+  test('commitIntent : --git-dir et --work-tree, collés ou séparés, sont transmis', () => {
+    assert.deepEqual(commitIntent('git --git-dir x commit'), { scope: 'staged', gitArgs: ['--git-dir', 'x'] })
+    assert.deepEqual(commitIntent('git -C a --git-dir="D:/m p/.git" --work-tree w commit'), {
+      scope: 'staged',
+      cwd: 'a',
+      gitArgs: ['--git-dir', 'D:/m p/.git', '--work-tree', 'w'],
+    })
+    assert.deepEqual(commitIntent('git --namespace n commit'), { scope: 'staged' })
+  })
+
+  test('commitIntent : Set-Location avec paramètres', () => {
+    const inX = { scope: 'staged', cwd: 'x' }
+    for (const cd of [
+      'Set-Location x -ErrorAction Stop',
+      'Set-Location -ErrorAction Stop -LiteralPath x',
+      'sl -Path:x -EA:Stop -PassThru',
+      'cd x 2>$null',
+      'Set-Location x | Out-Null',
+    ]) {
+      assert.deepEqual(commitIntent(`${cd}; git commit -m x`, 'PowerShell'), inX, cd)
+    }
+    assert.deepEqual(commitIntent('try { Set-Location x -EA Stop } catch { exit 1 }; git commit', 'PowerShell'), inX)
+    assert.deepEqual(commitIntent('cd -- x 2>/dev/null && git commit'), inX)
+  })
+
+  test('commitIntent : commande non analysable = refus motivé', () => {
+    const unclear = (command: string, shell?: 'Bash' | 'PowerShell') => {
+      const intent = commitIntent(command, shell)
+      assert.ok(intent !== null && 'unclear' in intent, command)
+    }
+    unclear('cd - && git commit -m x')
+    unclear('cd && git commit -m x')
+    unclear('cd a b; git commit -m x')
+    unclear('Set-Location x -Inconnu y; git commit', 'PowerShell')
+    unclear('git --option-inconnue x commit -m y')
+    unclear('git commit -m "jamais fermé')
+    // Un chemin absolu rend le dossier de nouveau connu.
+    assert.deepEqual(commitIntent('cd - && git -C /abs commit'), { scope: 'staged', cwd: '/abs' })
+    // Sans commit, rien n'est refusé.
+    assert.equal(commitIntent('cd - && git status'), null)
+    assert.equal(commitIntent('echo "jamais fermé'), null)
+  })
+
+  test('commitIntent : séparateurs et guillemets dans le message', () => {
+    assert.deepEqual(commitIntent('git commit -m "a; b && c | d" -a'), { scope: 'all' })
+    assert.deepEqual(commitIntent(`git commit -m "$(cat <<'EOF'\nfix: l'état "a" (b\n\ncd ailleurs && -a\nEOF\n)"`), {
+      scope: 'staged',
+    })
+    assert.deepEqual(commitIntent(`git commit -F - <<EOF\nl'objet\nEOF`), { scope: 'staged' })
+    assert.deepEqual(commitIntent(`git commit -m @'\nl'état "a\n'@ -a`, 'PowerShell'), { scope: 'all' })
+    assert.deepEqual(commitIntent('git commit -m "dit `"oui`" ; ""ok"""', 'PowerShell'), { scope: 'staged' })
+    assert.deepEqual(commitIntent('git commit -m "dit \\"oui\\" ; ok"'), { scope: 'staged' })
+    assert.deepEqual(commitIntent("# l'essai\ngit commit -m x"), { scope: 'staged' })
+    assert.deepEqual(commitIntent("git commit -m $'l\\'état'"), { scope: 'staged' })
+    assert.deepEqual(commitIntent('git commit -m "$(echo "a b") c" -a'), { scope: 'all' })
+  })
+
+  test('commitIntent : sous-shell, commande imbriquée, formes déjà couvertes', () => {
+    assert.deepEqual(commitIntent('(cd sub && npm test); git commit -m x'), { scope: 'staged' })
+    assert.deepEqual(commitIntent('(cd sub && git commit -m x)'), { scope: 'staged', cwd: 'sub' })
+    assert.deepEqual(commitIntent('bash -c "cd sub && git add . && git commit -m x"'), { scope: 'worktree', cwd: 'sub' })
+    assert.deepEqual(commitIntent(`bash <<'EOF'\ngit commit -am x\nEOF`), { scope: 'all' })
+    assert.deepEqual(commitIntent('out=$(git commit -m x 2>&1)'), { scope: 'staged' })
+    assert.deepEqual(commitIntent('GIT_EDITOR=true /usr/bin/git commit --amend'), { scope: 'staged' })
+    assert.deepEqual(commitIntent('cd Mes\\ projets && git commit'), { scope: 'staged', cwd: 'Mes projets' })
+    assert.deepEqual(commitIntent('if($?){git commit -m x}', 'PowerShell'), { scope: 'staged' })
+    assert.deepEqual(commitIntent('git commit -m x &> out.txt'), { scope: 'staged' })
+    assert.equal(commitIntent('git commit-tree abc'), null)
+  })
+
   test('packageManager et scriptsOf', () => {
     assert.equal(packageManager({ pnpm: true, yarn: true }), 'pnpm')
     assert.equal(packageManager({ pnpm: false, yarn: true }), 'yarn')

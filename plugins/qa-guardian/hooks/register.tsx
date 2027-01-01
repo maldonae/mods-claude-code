@@ -19,6 +19,7 @@ import {
   splitNames,
   tail,
   toMarkdown,
+  unclearText,
   worst,
 } from './checks'
 import type { AddedLine, Pm } from './checks'
@@ -40,23 +41,36 @@ const MAX_LINES = 4
 // Fichiers non suivis lus au plus pour la recherche de secrets (au-delà : signalé).
 const MAX_UNTRACKED = 200
 
-const inDir = (cwd: string | undefined, path: string): string => (cwd === undefined ? path : `${cwd}/${path}`)
+/** Où lancer git et les scripts. `gitDir` : dépôt donné par `--git-dir`, hors du dossier de travail. */
+type Place = { cwd?: string | undefined; gitDir?: string | undefined }
+
+const inDir = ({ cwd }: Place, path: string): string => (cwd === undefined ? path : `${cwd}/${path}`)
 
 // `core.quotePath=false` : les chemins accentués arrivent en clair, pas en `"donn\303\251es"`.
-async function git($: EngineInterface, cwd: string | undefined, args: readonly string[]): Promise<ProcessRunResult> {
-  const where = cwd === undefined ? [] : ['-C', cwd]
+async function git($: EngineInterface, place: Place, args: readonly string[]): Promise<ProcessRunResult> {
+  const where = [
+    ...(place.cwd === undefined ? [] : ['-C', place.cwd]),
+    ...(place.gitDir === undefined ? [] : ['--git-dir', place.gitDir]),
+  ]
   return $.process.run(['git', ...where, '-c', 'core.quotePath=false', ...args])
+}
+
+// `--git-dir` / `--work-tree` : git donne la racine et le dépôt en chemins absolus, tout est ensuite lancé de là.
+async function resolvePlace($: EngineInterface, cwd: string | undefined, gitArgs: readonly string[]): Promise<Place | null> {
+  const r = await git($, { cwd }, [...gitArgs, 'rev-parse', '--show-toplevel', '--absolute-git-dir']).catch(() => null)
+  const [root, gitDir] = r?.exitCode === 0 ? splitNames(r.stdout) : []
+  return root && gitDir ? { cwd: root, gitDir } : null
 }
 
 // Sans shell, Windows ne lance pas `pnpm.cmd` directement : on repasse par cmd.exe.
 // Les noms de scripts sont fixes (`test`, `lint`), rien de l'extérieur n'entre dans la ligne.
 async function runScript(
   $: EngineInterface,
-  cwd: string | undefined,
+  place: Place,
   pm: Pm,
   script: 'test' | 'lint',
 ): Promise<ProcessRunResult> {
-  const init = { env: { CI: '1', FORCE_COLOR: '0' }, timeoutMs: TEN_MINUTES, ...(cwd === undefined ? {} : { cwd }) }
+  const init = { env: { CI: '1', FORCE_COLOR: '0' }, timeoutMs: TEN_MINUTES, ...(place.cwd === undefined ? {} : { cwd: place.cwd }) }
   try {
     return await $.process.run([pm, 'run', script], init)
   } catch (err) {
@@ -67,14 +81,14 @@ async function runScript(
 
 async function scriptFinding(
   $: EngineInterface,
-  cwd: string | undefined,
+  place: Place,
   pm: Pm,
   script: 'test' | 'lint',
 ): Promise<Finding | null> {
   const check = script === 'test' ? 'tests' : 'lint'
   const level = script === 'test' ? 'block' : 'warn'
   try {
-    const r = await runScript($, cwd, pm, script)
+    const r = await runScript($, place, pm, script)
     if (r.exitCode === 0) return null
     const what = script === 'test' ? 'a échoué' : 'signale des erreurs'
     return { check, level, message: `${pm} run ${script} ${what} — ${tail(r.stdout + '\n' + r.stderr)}` }
@@ -85,22 +99,22 @@ async function scriptFinding(
 
 type ScriptsOutcome = { findings: Finding[]; hasRun: boolean }
 
-async function checkScripts($: EngineInterface, cwd: string | undefined): Promise<ScriptsOutcome> {
-  if (!(await $.fs.exists(inDir(cwd, 'package.json')))) {
+async function checkScripts($: EngineInterface, place: Place): Promise<ScriptsOutcome> {
+  if (!(await $.fs.exists(inDir(place, 'package.json')))) {
     return {
       findings: [{ check: 'tests', level: 'info', message: 'pas de package.json : tests et lint non lancés' }],
       hasRun: false,
     }
   }
-  const scripts = scriptsOf(await $.fs.read(inDir(cwd, 'package.json')))
+  const scripts = scriptsOf(await $.fs.read(inDir(place, 'package.json')))
   const pm = packageManager({
-    pnpm: await $.fs.exists(inDir(cwd, 'pnpm-lock.yaml')),
-    yarn: await $.fs.exists(inDir(cwd, 'yarn.lock')),
+    pnpm: await $.fs.exists(inDir(place, 'pnpm-lock.yaml')),
+    yarn: await $.fs.exists(inDir(place, 'yarn.lock')),
   })
   // Tests et lint sont indépendants : en parallèle, le commit attend le plus lent des deux.
   const [test, lint] = await Promise.all([
-    scripts.test ? scriptFinding($, cwd, pm, 'test') : null,
-    scripts.lint ? scriptFinding($, cwd, pm, 'lint') : null,
+    scripts.test ? scriptFinding($, place, pm, 'test') : null,
+    scripts.lint ? scriptFinding($, place, pm, 'lint') : null,
   ])
   const found: Finding[] = []
   if (!scripts.test) found.push({ check: 'tests', level: 'info', message: 'aucun script "test" dans package.json' })
@@ -112,11 +126,11 @@ async function checkScripts($: EngineInterface, cwd: string | undefined): Promis
 type GitView = { scope: Scope; files: string[]; lines: AddedLine[]; unstaged: string[]; problems: Finding[] }
 
 // Les non suivis n'apparaissent pas dans `git diff HEAD` : on lit leur contenu (jamais celui d'un fichier sensible).
-async function untrackedLines($: EngineInterface, cwd: string | undefined, files: readonly string[]): Promise<AddedLine[]> {
+async function untrackedLines($: EngineInterface, place: Place, files: readonly string[]): Promise<AddedLine[]> {
   const lines: AddedLine[] = []
   for (const file of files.filter(f => !isForbiddenFile(f)).slice(0, MAX_UNTRACKED)) {
     try {
-      const text = await $.fs.read(inDir(cwd, file))
+      const text = await $.fs.read(inDir(place, file))
       if (!text.includes('\u0000')) lines.push(...linesOf(file, text))
     } catch {
       // Illisible ou trop gros (plus de 4 Mio) : son nom reste vérifié.
@@ -126,14 +140,14 @@ async function untrackedLines($: EngineInterface, cwd: string | undefined, files
 }
 
 // Ce que le commit emporterait. Le contenu des fichiers sensibles est exclu du diff : jamais lu.
-async function gitView($: EngineInterface, wanted: Scope | 'auto', cwd: string | undefined): Promise<GitView | null> {
-  const inside = await git($, cwd, ['rev-parse', '--is-inside-work-tree']).catch(() => null)
+async function gitView($: EngineInterface, wanted: Scope | 'auto', place: Place): Promise<GitView | null> {
+  const inside = await git($, place, ['rev-parse', '--is-inside-work-tree']).catch(() => null)
   if (!inside || inside.exitCode !== 0) return null
 
-  const staged = splitNames((await git($, cwd, ['diff', '--cached', '--name-only', '--diff-filter=ACMR'])).stdout)
+  const staged = splitNames((await git($, place, ['diff', '--cached', '--name-only', '--diff-filter=ACMR'])).stdout)
   const scope: Scope = wanted === 'auto' ? (staged.length > 0 ? 'staged' : 'worktree') : wanted
   const base = scope === 'staged' ? ['diff', '--cached'] : ['diff', 'HEAD']
-  const names = await git($, cwd, [...base, '--name-only', '--diff-filter=ACMR'])
+  const names = await git($, place, [...base, '--name-only', '--diff-filter=ACMR'])
   // Dépôt sans commit : HEAD n'existe pas, on retombe sur l'index.
   const isFresh = names.exitCode !== 0
   const range = isFresh ? ['diff', '--cached'] : base
@@ -141,14 +155,14 @@ async function gitView($: EngineInterface, wanted: Scope | 'auto', cwd: string |
   const problems: Finding[] = []
   const lines: AddedLine[] = []
   if (scope === 'worktree') {
-    const untracked = splitNames((await git($, cwd, ['ls-files', '--others', '--exclude-standard'])).stdout)
+    const untracked = splitNames((await git($, place, ['ls-files', '--others', '--exclude-standard'])).stdout)
     files.push(...untracked)
-    lines.push(...(await untrackedLines($, cwd, untracked)))
+    lines.push(...(await untrackedLines($, place, untracked)))
     if (untracked.length > MAX_UNTRACKED) {
       problems.push({ check: 'secrets', level: 'warn', message: `${untracked.length - MAX_UNTRACKED} fichier(s) non suivi(s) non analysé(s)` })
     }
   }
-  const diff = await git($, cwd, [...range, '-U0', '--no-color', '--no-ext-diff', '--diff-filter=ACMR', '--', '.', ...FORBIDDEN_PATHSPECS])
+  const diff = await git($, place, [...range, '-U0', '--no-color', '--no-ext-diff', '--diff-filter=ACMR', '--', '.', ...FORBIDDEN_PATHSPECS])
   // Un diff en échec ou tronqué ne prouve rien : on bloque plutôt que de déclarer « OK ».
   if (diff.exitCode !== 0 || diff.isStdoutTruncated) {
     const why = diff.exitCode !== 0 ? `git diff a échoué (code ${diff.exitCode})` : 'diff trop gros (plus de 4 Mio), analyse incomplète'
@@ -157,7 +171,7 @@ async function gitView($: EngineInterface, wanted: Scope | 'auto', cwd: string |
   lines.push(...parseDiff(diff.stdout))
   const unstaged =
     scope === 'staged'
-      ? splitNames((await git($, cwd, ['diff', '--name-only'])).stdout).filter(f => !files.includes(f))
+      ? splitNames((await git($, place, ['diff', '--name-only'])).stdout).filter(f => !files.includes(f))
       : []
   return { scope, files, lines, unstaged, problems }
 }
@@ -165,8 +179,8 @@ async function gitView($: EngineInterface, wanted: Scope | 'auto', cwd: string |
 // Une vérification à la fois : un clic sur « Relancer » ou un /qa attend celle en cours.
 let queue: Promise<unknown> = Promise.resolve()
 
-function runQa($: EngineInterface, wanted: Scope | 'auto', trigger: Report['trigger'], cwd?: string): Promise<Report> {
-  const job = queue.then(() => checkAll($, wanted, trigger, cwd))
+function runQa($: EngineInterface, wanted: Scope | 'auto', trigger: Report['trigger'], place: Place = {}): Promise<Report> {
+  const job = queue.then(() => checkAll($, wanted, trigger, place))
   queue = job.catch(() => undefined)
   return job
 }
@@ -175,12 +189,12 @@ async function checkAll(
   $: EngineInterface,
   wanted: Scope | 'auto',
   trigger: Report['trigger'],
-  cwd: string | undefined,
+  place: Place,
 ): Promise<Report> {
   await update($, isRunning, () => true)
   await update($, isHidden, () => false)
   try {
-    const view = await gitView($, wanted, cwd)
+    const view = await gitView($, wanted, place)
     const findings: Finding[] = []
     if (view) {
       findings.push(...view.problems, ...checkFiles(view.files, view.unstaged), ...scanLines(view.lines))
@@ -189,12 +203,12 @@ async function checkAll(
       findings.push({
         check: 'git',
         level: 'block',
-        message: `dépôt git introuvable${cwd === undefined ? '' : ` dans ${cwd}`} : donner le chemin complet, sans variable ni ~ (ex. git -C "D:/projet" commit), et lancer git init à part`,
+        message: `dépôt git introuvable${place.cwd === undefined ? '' : ` dans ${place.cwd}`} : donner le chemin complet, sans variable ni ~ (ex. git -C "D:/projet" commit), et lancer git init à part`,
       })
     } else {
       findings.push({ check: 'git', level: 'info', message: 'pas un dépôt git : seuls tests et lint sont vérifiés' })
     }
-    const scripts = await checkScripts($, cwd)
+    const scripts = await checkScripts($, place)
     findings.push(...scripts.findings)
     const files = view?.files.length ?? 0
     const done: Report = {
@@ -244,7 +258,11 @@ export const register: Register = on => {
     const intent = commitIntent(e.command, e.tool)
     if (!intent || !(await read($, isEnabled))) return next(e)
 
-    const done = await runQa($, intent.scope, 'commit', intent.cwd)
+    if ('unclear' in intent) return { deny: unclearText(intent.unclear) }
+
+    const place = intent.gitArgs ? await resolvePlace($, intent.cwd, intent.gitArgs) : { cwd: intent.cwd }
+    if (!place) return { deny: unclearText('dépôt introuvable avec --git-dir / --work-tree') }
+    const done = await runQa($, intent.scope, 'commit', place)
     if (done.level === 'block') return { deny: denyText(done) }
     if (done.level === 'warn') $.ui.toast(`qa-guardian : ${headline(done)}`)
 

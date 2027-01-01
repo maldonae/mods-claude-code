@@ -151,50 +151,291 @@ export function worst(findings: readonly Finding[]): Report['level'] {
   return findings.some(f => f.level === 'warn') ? 'warn' : 'ok'
 }
 
-// `git commit`, y compris `git -C dir commit` ou `git -c k=v commit`, pas `git log --grep commit`.
-// Une valeur peut être entre guillemets : `git -C "D:\Mes projets\api" commit`.
-const VALUE = String.raw`(?:"[^"]*"|'[^']*'|\S+)`
-// Windows ignore la casse (`Git`, `GIT.EXE`) ; un chemin complet finit par un guillemet : `& "C:\…\git.exe" commit`.
-const GIT = String.raw`\b[Gg][Ii][Tt](?:\.[Ee][Xx][Ee])?["']?`
-const GIT_OPTS = String.raw`((?:\s+(?:-[Cc]\s+${VALUE}|--?[\w-]+(?:=\S+)?))*)`
-const COMMIT = new RegExp(String.raw`${GIT}${GIT_OPTS}\s+commit\b(.*)$`)
-// Commandes qui changent l'index avant le commit, dans la même ligne (`git add -A && git commit`).
-const STAGES = new RegExp(String.raw`${GIT}${GIT_OPTS}\s+(add|rm|mv|stage)\b`)
-// `cd`, et ses équivalents PowerShell (insensibles à la casse).
-const CD = new RegExp(String.raw`^(cd|chdir|sl|Set-Location|Push-Location|pushd)\s+(?:-(?:Literal)?Path\s+)?(${VALUE})\s*$`, 'i')
-const POPD = /^(?:popd|Pop-Location)\b/i
 export type Shell = 'Bash' | 'PowerShell'
-// Ligne coupée. En PowerShell, « \ » en fin de ligne n'est que la fin d'un chemin (`cd D:\projet\`).
-const CONTINUATION: Record<Shell, RegExp> = { Bash: /\\\r?\n/g, PowerShell: /`\r?\n/g }
-const DASH_C = new RegExp(String.raw`-C\s+(${VALUE})`)
-const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 
-// Options de `git commit` dont la valeur est le jeton suivant (pas un chemin).
+/** `nested` : textes entre guillemets ou `$(…)`, qui peuvent contenir eux-mêmes une commande (`bash -c "…"`). */
+type Word = { text: string; nested: string[] }
+/** Une commande simple, ou le début / la fin d'un sous-shell. */
+type Item = Word[] | '(' | ')'
+type Tokens = { items: Item[]; bodies: string[]; isOpen: boolean }
+
+const ESCAPE: Record<Shell, string> = { Bash: '\\', PowerShell: '`' }
+// En Bash, « \ » n'échappe ici que ces caractères : `cd D:\projets` garde ses séparateurs.
+const BASH_ESCAPABLE = /[\s"'`$&|;<>(){}\\#*?!~]/
+// Heredoc Bash : son texte n'est pas du code pour la ligne qui le porte.
+const HEREDOC = /(?<!<)<<(?!<)-?[ \t]*\\?(["']?)([\w.-]+)\1([^\n]*)\n([\s\S]*?\n)??[ \t]*\2[ \t]*(?=\r?\n|\)|$)/g
+
+/** Position du guillemet double fermant, ou -1. `from` : juste après l'ouvrant. */
+function endOfDouble(s: string, from: number, shell: Shell): number {
+  let i = from
+  while (i < s.length) {
+    if (s[i] === ESCAPE[shell]) {
+      i += 2
+    } else if (s[i] === '"') {
+      if (shell !== 'PowerShell' || s[i + 1] !== '"') return i
+      i += 2
+    } else if (s.startsWith('$(', i)) {
+      const end = endOfParens(s, i + 2, shell)
+      if (end < 0) return -1
+      i = end + 1
+    } else {
+      i += 1
+    }
+  }
+  return -1
+}
+
+/** Position de la parenthèse fermante, ou -1. `from` : juste après l'ouvrante. */
+function endOfParens(s: string, from: number, shell: Shell): number {
+  let depth = 1
+  let i = from
+  while (i < s.length) {
+    const c = s[i]
+    if (c === ESCAPE[shell]) {
+      i += 2
+      continue
+    }
+    if (c === "'" || c === '"') {
+      const end = c === "'" ? s.indexOf("'", i + 1) : endOfDouble(s, i + 1, shell)
+      if (end < 0) return -1
+      i = end
+    } else if (c === '(') {
+      depth += 1
+    } else if (c === ')') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+type Quoted = { text: string; next: number; isOpen: boolean }
+
+/** Texte entre guillemets qui commence en `at` ; `before` est le début du mot (`@` ou `$` changent la règle). */
+function readQuoted(s: string, at: number, before: string, shell: Shell): Quoted {
+  const q = s[at] ?? ''
+  const slice = (end: number, width = 1): Quoted =>
+    end < 0
+      ? { text: s.slice(at + 1), next: s.length, isOpen: true }
+      : { text: s.slice(at + 1, end), next: end + width, isOpen: false }
+  // Here-string PowerShell : @' … '@, la fermeture est seule en début de ligne.
+  if (shell === 'PowerShell' && before.endsWith('@') && /^\r?\n/.test(s.slice(at + 1, at + 3))) {
+    return slice(s.indexOf(`\n${q}@`, at + 1), 3)
+  }
+  if (q === '"') {
+    const r = slice(endOfDouble(s, at + 1, shell))
+    const text = shell === 'Bash' ? r.text.replace(/\\([\\"$`])/g, '$1') : r.text.replace(/`(.)|"(")/g, '$1$2')
+    return { ...r, text }
+  }
+  // $'…' de Bash : seul cas où une apostrophe s'échappe.
+  if (shell === 'Bash' && before.endsWith('$')) {
+    const m = /^(?:[^'\\]|\\[\s\S])*'/.exec(s.slice(at + 1))
+    return slice(m ? at + m[0].length : -1)
+  }
+  return slice(s.indexOf("'", at + 1))
+}
+
+/** Découpe une ligne en commandes et en mots, guillemets résolus, redirections retirées. */
+function tokenize(command: string, shell: Shell): Tokens {
+  const bodies: string[] = []
+  const s =
+    shell === 'Bash'
+      ? command.replace(HEREDOC, (_all, _quote, _tag, rest: string, body?: string) => {
+          bodies.push(body ?? '')
+          return rest
+        })
+      : command
+  const items: Item[] = []
+  let words: Word[] = []
+  let word: Word | null = null
+  let isTarget = false // le prochain mot est la cible d'une redirection
+  let isOpen = false
+  let i = 0
+
+  const add = (text: string, nested?: string): void => {
+    word ??= { text: '', nested: [] }
+    word.text += text
+    if (nested !== undefined) word.nested.push(nested)
+  }
+  const endWord = (): void => {
+    if (word === null) return
+    if (!isTarget) words.push(word)
+    isTarget = false
+    word = null
+  }
+  const endCommand = (): void => {
+    endWord()
+    isTarget = false
+    if (words.length > 0) items.push(words)
+    words = []
+  }
+  const textSoFar = (): string | null => (word === null ? null : word.text)
+
+  while (i < s.length) {
+    const c = s[i] ?? ''
+    const following = s[i + 1] ?? ''
+    if (c === ESCAPE[shell]) {
+      const lineBreak = /^\r?\n/.exec(s.slice(i + 1, i + 3))
+      if (lineBreak) {
+        endWord()
+        i += 1 + lineBreak[0].length
+      } else if (shell === 'PowerShell' || BASH_ESCAPABLE.test(following)) {
+        add(following)
+        i += 2
+      } else {
+        add(c)
+        i += 1
+      }
+    } else if (c === '"' || c === "'") {
+      const r = readQuoted(s, i, textSoFar() ?? '', shell)
+      add(r.text, r.text)
+      isOpen ||= r.isOpen
+      i = r.next
+    } else if (c === '$' && following === '(') {
+      const end = endOfParens(s, i + 2, shell)
+      isOpen ||= end < 0
+      const stop = end < 0 ? s.length : end
+      add(s.slice(i, stop + 1), s.slice(i + 2, stop))
+      i = stop + 1
+    } else if ((c === '$' || c === '@') && following === '{' && s.includes('}', i)) {
+      const stop = s.indexOf('}', i) + 1
+      add(s.slice(i, stop))
+      i = stop
+    } else if (c === '#' && textSoFar() === null) {
+      const eol = s.indexOf('\n', i)
+      i = eol < 0 ? s.length : eol
+    } else if (c === '&' && following === '>') {
+      endWord()
+      i += 1
+    } else if (c === '>' || c === '<') {
+      // `2>` ou `*>` : le numéro de flux n'est pas un argument.
+      if (/^(\d+|\*)$/.test(textSoFar() ?? '')) word = null
+      endWord()
+      isTarget = true
+      i += /^[<>]+[|&]?/.exec(s.slice(i))?.[0].length ?? 1
+    } else if (c === '(' || c === ')') {
+      endCommand()
+      items.push(c)
+      i += 1
+    } else if (
+      /[;|&\n]/.test(c) ||
+      (shell === 'Bash' && c === '`') ||
+      (/[{}]/.test(c) && (shell === 'PowerShell' || (textSoFar() === null && (c === '}' || /\s/.test(following)))))
+    ) {
+      endCommand()
+      i += 1
+    } else if (/\s/.test(c)) {
+      endWord()
+      i += 1
+    } else {
+      add(c)
+      i += 1
+    }
+  }
+  endCommand()
+  return { items, bodies, isOpen }
+}
+
+/**
+ * `gitArgs` : `--git-dir` / `--work-tree` de la commande, relatifs à `cwd`.
+ * `unclear` : il y a un commit, mais impossible de savoir ce qu'il emporterait.
+ */
+export type CommitIntent = { scope: Scope; cwd?: string; gitArgs?: string[] } | { unclear: string } | null
+
+/** Dossier courant : `undefined` = celui de la session, `null` = inconnu. */
+type Cwd = string | undefined | null
+
+const isAbsolute = (p: string): boolean => /^([A-Za-z]:)?[\\/]/.test(p)
+const joinPath = (base: Cwd, p: string): Cwd => {
+  if (base === undefined || isAbsolute(p)) return p
+  return base === null ? null : `${base}/${p}`
+}
+
+// Mots qui peuvent précéder une commande : `if cd x; then …`.
+const KEYWORD = /^(if|then|elif|else|while|until|do|!|command|builtin)$/
+// `cd` et ses équivalents PowerShell (insensibles à la casse).
+const CD = /^(cd|chdir|sl|Set-Location|Push-Location|pushd)$/i
+const POPD = /^(popd|Pop-Location)$/i
+const PS_PATH = /^(path|literalpath|lp|pspath)$/i
+const PS_SWITCH = /^(passthru|verbose|vb|debug|db)$/i
+const PS_WITH_VALUE =
+  /^(erroraction|ea|warningaction|wa|informationaction|infa|progressaction|proga|errorvariable|ev|warningvariable|wv|informationvariable|iv|outvariable|ov|outbuffer|ob|pipelinevariable|pv|stackname)$/i
+
+/** Dossier visé par les arguments d'un `cd`, ou `null` si on ne sait pas les lire. */
+function cdTarget(args: readonly string[]): string | null {
+  let target: string | null = null
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? ''
+    if (arg === '--' || /^-[PLe@]+$/.test(arg)) continue
+    let path = arg
+    if (arg.startsWith('-')) {
+      const [, name = '', attached = ''] = /^-(\w+)(?::(.*))?$/.exec(arg) ?? []
+      if (PS_SWITCH.test(name)) continue
+      const isPath = PS_PATH.test(name)
+      if (!isPath && !PS_WITH_VALUE.test(name)) return null
+      if (attached === '') i += 1
+      if (!isPath) continue
+      path = attached === '' ? (args[i] ?? '') : attached
+    }
+    if (target !== null || path === '') return null
+    target = path
+  }
+  return target
+}
+
+const GIT = /(^|[\\/])git(\.exe)?$/i
+const STAGES = new Set(['add', 'rm', 'mv', 'stage'])
+// Options globales de git dont la valeur est le mot suivant, sans effet sur ce qui est committé.
+const GIT_WITH_VALUE = new Set(['-c', '--namespace', '--super-prefix', '--config-env', '--attr-source'])
+const GIT_FLAGS = new Set([
+  '-p', '-P', '--paginate', '--no-pager', '--no-replace-objects', '--no-lazy-fetch', '--no-optional-locks', '--no-advice',
+  '--bare', '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs', '--exec-path',
+  '--html-path', '--man-path', '--info-path', '--version', '--help', '-v', '-h',
+])
+
+type GitCall = { sub: string; rest: string[]; dirs: string[]; gitArgs: string[]; hasUnknown: boolean }
+
+/** Lit `git [options globales] sous-commande …`, à partir du mot qui suit `git`. */
+function parseGit(args: readonly string[]): GitCall {
+  const dirs: string[] = []
+  const gitArgs: string[] = []
+  let hasUnknown = false
+  let i = 0
+  for (; i < args.length; i += 1) {
+    const arg = args[i] ?? ''
+    if (!arg.startsWith('-')) break
+    const [, place = '', attached] = /^(--git-dir|--work-tree)(?:=([\s\S]*))?$/.exec(arg) ?? []
+    if (place !== '') {
+      if (attached === undefined) i += 1
+      gitArgs.push(place, attached ?? args[i] ?? '')
+    } else if (arg === '-C') {
+      i += 1
+      dirs.push(args[i] ?? '')
+    } else if (GIT_WITH_VALUE.has(arg)) {
+      i += 1
+    } else if (!arg.includes('=') && !GIT_FLAGS.has(arg)) {
+      hasUnknown = true
+    }
+  }
+  return { sub: args[i] ?? '', rest: args.slice(i + 1), dirs, gitArgs, hasUnknown }
+}
+
+// Options de `git commit` dont la valeur est le mot suivant (pas un chemin).
 const LONG_WITH_VALUE = new Set([
   '--message', '--file', '--author', '--date', '--template', '--reuse-message', '--reedit-message',
   '--fixup', '--squash', '--cleanup', '--trailer', '--pathspec-from-file',
 ])
 const SHORT_WITH_VALUE = 'mFCct'
 
-export type CommitIntent = { scope: Scope; cwd?: string } | null
-
-const unquote = (s: string): string => s.replace(/^(["'])(.*)\1$/, '$2')
-const isAbsolute = (p: string): boolean => /^([A-Za-z]:)?[\\/]/.test(p)
-const joinPath = (base: string | undefined, p: string): string =>
-  base === undefined || isAbsolute(p) ? p : `${base}/${p}`
-
 type CommitArgs = { isAll: boolean; hasPaths: boolean }
 
-// Les messages entre guillemets sont vidés d'abord : `-m "use -a"` ne vaut pas `-a`.
-function commitArgs(rest: string): CommitArgs {
-  const tokens = rest.replace(QUOTED, '""').split(/\s+/).filter(Boolean)
+function commitArgs(args: readonly string[]): CommitArgs {
   let isAll = false
   let hasPaths = false
   let isValueNext = false
   let isAfterDashes = false
-  for (const t of tokens) {
-    // Redirection, tube, ou fin d'un bloc PowerShell `if ($?) { git commit … }`.
-    if (/^(\d*[<>|]|[})])/.test(t)) break
+  for (const t of args) {
     if (isValueNext) {
       isValueNext = false
     } else if (isAfterDashes) {
@@ -220,35 +461,89 @@ function commitArgs(rest: string): CommitArgs {
   return { isAll, hasPaths }
 }
 
+type State = { cwd: Cwd; hasStaged: boolean }
+
+function intentOf(call: GitCall, state: State): CommitIntent {
+  if (call.sub !== 'commit') {
+    return call.hasUnknown && call.rest.includes('commit') ? { unclear: 'option git inconnue avant commit' } : null
+  }
+  const cwd = call.dirs.reduce(joinPath, state.cwd)
+  if (cwd === null) return { unclear: 'dossier du commit inconnu (cd sans chemin lisible)' }
+  const args = commitArgs(call.rest)
+  const scope: Scope = state.hasStaged ? 'worktree' : args.isAll || args.hasPaths ? 'all' : 'staged'
+  return {
+    scope,
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(call.gitArgs.length === 0 ? {} : { gitArgs: call.gitArgs }),
+  }
+}
+
+function findCommit({ items, bodies }: Tokens, shell: Shell, state: State): CommitIntent {
+  const pushed: Cwd[] = []
+  const subshells: Cwd[] = []
+  // Commit trouvé dans un texte (`bash -c "…"`) : ne sert que si la ligne n'en contient pas un vrai.
+  let inText: CommitIntent = null
+  const search = (text: string): void => {
+    if (!/\bgit\b/i.test(text)) return
+    const inner: State = { ...state }
+    const found = findCommit(tokenize(text, shell), shell, inner)
+    inText ??= found
+    state.hasStaged ||= inner.hasStaged
+  }
+
+  for (const item of items) {
+    if (item === '(' || item === ')') {
+      // Un sous-shell Bash ne change pas le dossier de la suite ; en PowerShell, si.
+      if (shell === 'PowerShell') continue
+      if (item === '(') subshells.push(state.cwd)
+      else if (subshells.length > 0) state.cwd = subshells.pop()
+      continue
+    }
+    const words = item.map(w => w.text)
+    while (words.length > 0 && KEYWORD.test(words[0] ?? '')) words.shift()
+    const [name = '', ...args] = words
+    if (CD.test(name)) {
+      const isPush = /^push/i.test(name)
+      if (isPush) pushed.push(state.cwd)
+      // `Push-Location` seul empile le dossier courant sans en changer.
+      if (isPush && shell === 'PowerShell' && args.length === 0) continue
+      const target = cdTarget(args)
+      state.cwd = target === null ? null : joinPath(state.cwd, target)
+    } else if (POPD.test(name)) {
+      if (pushed.length > 0) state.cwd = pushed.pop()
+    } else {
+      for (const [i, word] of words.entries()) {
+        if (!GIT.test(word)) continue
+        const call = parseGit(words.slice(i + 1))
+        const intent = intentOf(call, state)
+        if (intent) return intent
+        if (STAGES.has(call.sub)) state.hasStaged = true
+      }
+    }
+    for (const word of item) word.nested.forEach(search)
+  }
+  bodies.forEach(search)
+  return inText
+}
+
 /**
  * Ce que `command` committerait : `staged` (l'index), `all` (`-a` ou des chemins nommés),
  * `worktree` (un `git add`/`rm`/`mv` le précède dans la même ligne, l'index n'est pas encore rempli).
  * `cwd` suit `cd dir &&`, `pushd dir … popd` et `git -C dir`.
  */
 export function commitIntent(command: string, shell: Shell = 'Bash'): CommitIntent {
-  let cwd: string | undefined
-  let hasStaged = false
-  const pushed: (string | undefined)[] = []
-  for (const raw of command.replace(CONTINUATION[shell], ' ').split(/&&|\|\||;|\n/)) {
-    const part = raw.trim()
-    const cd = CD.exec(part)
-    if (cd) {
-      if (/^push/i.test(cd[1] ?? '')) pushed.push(cwd)
-      cwd = joinPath(cwd, unquote(cd[2] ?? ''))
-      continue
-    }
-    // Pas de `continue` : la suite de la ligne peut contenir le commit (`popd & git commit`).
-    if (POPD.test(part) && pushed.length > 0) cwd = pushed.pop()
-    if (STAGES.test(part)) hasStaged = true
-    const m = COMMIT.exec(part)
-    if (!m) continue
-    const dir = DASH_C.exec(m[1] ?? '')
-    if (dir) cwd = joinPath(cwd, unquote(dir[1] ?? ''))
-    const args = commitArgs(m[2] ?? '')
-    const scope: Scope = hasStaged ? 'worktree' : args.isAll || args.hasPaths ? 'all' : 'staged'
-    return cwd === undefined ? { scope } : { scope, cwd }
+  const tokens = tokenize(command, shell)
+  if (tokens.isOpen) {
+    return /\bgit\b[\s\S]*\bcommit\b/i.test(command) ? { unclear: 'guillemet ou parenthèse jamais fermé' } : null
   }
-  return null
+  return findCommit(tokens, shell, { cwd: undefined, hasStaged: false })
+}
+
+export function unclearText(why: string): string {
+  return [
+    `qa-guardian a bloqué le commit : commande non analysable, ${why}.`,
+    'Lance le commit seul, avec un chemin complet (ex. git -C "D:/projet" commit -m "…"), ou /qa off pour désactiver le garde.',
+  ].join('\n')
 }
 
 export type Pm = 'pnpm' | 'yarn' | 'npm'
