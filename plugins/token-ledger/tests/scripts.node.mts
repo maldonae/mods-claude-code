@@ -347,9 +347,10 @@ describe('permissions Windows (ACL)', () => {
   const saved = (sddl: string, name = 'token-ledger'): string => `${name}\r\n${sddl}\r\n`
   type Result = { ok: boolean; warning: string | null }
   // Faux icacls et faux whoami. Le fichier /save est écrit en UTF-16LE, comme le vrai ; l'état change après /grant:r.
-  const fake = (before: string | null, after: string | null, who = `"PC\\demo","${ME}"\r\n`, env: NodeJS.ProcessEnv = LOCAL): { r: Result; calls: string[][]; left: string[] } => {
+  const fake = (before: string | null, after: string | null, who = `"PC\\demo","${ME}"\r\n`, env: NodeJS.ProcessEnv = LOCAL, isDir = true): { r: Result; calls: string[][]; left: string[] } => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-sddl-'))
     const calls: string[][] = []
+    const home = process.env['TOKEN_LEDGER_HOME']
     let state = before
     const exec = (file: string, args: readonly string[]): string => {
       calls.push([path.basename(file).replace(/\.exe$/, ''), ...args].map(a => a.replaceAll(dir, 'X')))
@@ -361,9 +362,12 @@ describe('permissions Windows (ACL)', () => {
       return ''
     }
     try {
-      const r = restrictWindowsAcl(dir, true, exec, env)
+      if (!isDir) process.env['TOKEN_LEDGER_HOME'] = dir // le fichier /save d'une base hors du dossier va dans token-ledger
+      const r = restrictWindowsAcl(isDir ? dir : path.join(dir, 'x.db'), isDir, exec, env)
       return { r: { ok: r.ok, warning: r.warning?.replaceAll(dir, 'X') ?? null }, calls, left: readdirSync(dir) }
     } finally {
+      if (home === undefined) delete process.env['TOKEN_LEDGER_HOME']
+      else process.env['TOKEN_LEDGER_HOME'] = home
       rmSync(dir, { recursive: true, force: true })
     }
   }
@@ -379,17 +383,50 @@ describe('permissions Windows (ACL)', () => {
   }
 
   test('lecture du fichier icacls /save (SDDL) et vérification', () => {
-    const aces = parseIcacls(saved(`D:PAI(A;OICI;FA;;;${ME})`))
-    assert.deepEqual(aces, [{ sid: ME, inherited: false }])
-    assert.equal(aclRestricted(aces, ME, true), true)
+    const acl = parseIcacls(saved(`D:PAI(A;OICI;FA;;;${ME})(D;ID;0x116;;;BU)`))
+    assert.deepEqual(acl, { isProtected: true, aces: [{ sid: ME, inherited: false, allow: true, mask: 0x1f01ff, toChildren: true }, { sid: 'BU', inherited: true, allow: false, mask: 0x116, toChildren: false }] })
     assert.equal(aclRestricted(parseIcacls(saved(`D:AI(A;OICI;FA;;;${ME})(A;OICIID;FA;;;BA)`)), ME, true), false)
     const inherited = parseIcacls(saved(`D:AI(A;ID;FA;;;${ME})`))
     assert.equal(aclRestricted(inherited, ME, true), false) // héritage encore actif
-    assert.equal(aclRestricted(inherited, ME, false), true) // fichier : héritage du dossier restreint
+    assert.equal(aclRestricted(inherited, ME, false), false) // fichier hors du dossier : le parent peut être partagé plus tard
+    for (const isDir of [true, false]) {
+      assert.equal(aclRestricted(parseIcacls(saved(`D:PAI(A;OICI;FA;;;${ME})`)), ME, isDir), true)
+      assert.equal(aclRestricted(parseIcacls(saved(`D:AI(A;OICI;FA;;;${ME})`)), ME, isDir), false) // rien d'hérité, mais pas protégé (P)
+    }
     assert.equal(aclRestricted(parseIcacls(saved('D:NO_ACCESS_CONTROL')), ME, true), false) // aucune liste : ouvert à tous
   })
   test('fichier /save vide, tronqué ou inattendu : erreur, jamais « droits corrects »', () => {
     for (const text of ['', 'token-ledger\r\n', saved(`D:PAI(A;OICI;FA;;;${ME}`), saved(`D:PAI(A;OICI;FA;;;${ME})(XA;;FA;;;WD;(a == (b)))`), saved('D:PAI(A;OICI;FA)')]) assert.throws(() => parseIcacls(text), /format inattendu/, text)
+  })
+  test('base hors du dossier : héritage coupé même si seul l’utilisateur en hérite', () => {
+    const { r, calls } = fake(`D:AI(A;ID;FA;;;${ME})`, `D:PAI(A;;FA;;;${ME})`, undefined, LOCAL, false)
+    assert.deepEqual(r, { ok: true, warning: null })
+    assert.deepEqual(calls.filter(c => c.includes('/grant:r')).map(c => c.slice(2)), [['/inheritance:r', '/grant:r', `*${ME}:F`]])
+  })
+  for (const [what, aces] of [
+    ['lecture seule', `(A;OICI;FR;;;${ME})`],
+    ['lecture et exécution (masque)', `(A;OICI;0x1200a9;;;${ME})`],
+    ['modification, mais pas pour les fichiers du dossier', `(A;;0x1301bf;;;${ME})`],
+    ['contrôle total, mais écriture refusée', `(D;OICI;FW;;;${ME})(A;OICI;FA;;;${ME})`],
+  ] as const) {
+    test(`utilisateur seul, droits insuffisants (${what}) : corrigés, sinon signalés`, () => {
+      const fixed = fake(`D:PAI${aces}`, `D:PAI(A;OICI;FA;;;${ME})`)
+      assert.deepEqual(fixed.r, { ok: true, warning: null })
+      assert.ok(fixed.calls.some(c => c.includes('/grant:r')), 'déclaré correct sans rien corriger')
+      assert.equal(fake(`D:PAI${aces}`, `D:PAI${aces}`).r.ok, false)
+    })
+  }
+  test('droits corrects : une seule lecture, aucune modification (dossier, puis base hors du dossier)', () => {
+    for (const [acl, isDir] of [
+      [`D:PAI(A;OICI;FA;;;${ME})`, true],
+      [`D:PAI(A;OICI;0x1301bf;;;${ME})`, true], // « Modification » suffit
+      [`D:PAI(A;;FA;;;${ME})`, false],
+      [`D:PAI(A;;0x1301bf;;;${ME})`, false],
+    ] as const) {
+      const { r, calls } = fake(acl, null, undefined, LOCAL, isDir)
+      assert.deepEqual(r, { ok: true, warning: null }, acl)
+      assert.deepEqual(calls.map(c => [c[0], c.find(a => a.startsWith('/'))]), [['whoami', '/user'], ['icacls', '/save']], acl)
+    }
   })
   test('compte Administrateur intégré (alias LA) : reconnu s’il est local', () => {
     const admin = '"PC\\demo","S-1-5-21-1-2-3-500"\r\n'
@@ -426,10 +463,12 @@ describe('permissions Windows (ACL)', () => {
       assert.deepEqual(calls.filter(c => c.includes('/grant:r')).map(c => c.at(-1)), [`*${ME}:(OI)(CI)F`])
     }
   })
-  test('avertissement : seulement les entrées en trop, une fois chacune', () => {
-    const trop = (acl: string): string => fake(acl, acl).r.warning?.split(' : ')[1] ?? ''
-    assert.equal(trop(`D:AI(A;OICI;FA;;;${ME})(A;OICI;FA;;;BA)(A;OICIID;FR;;;BA)(A;OICI;FR;;;BA)`), 'Administrators, Administrators (hérité)')
-    assert.equal(trop(`D:AI(A;OICIID;FA;;;${ME})`), 'utilisateur courant (hérité)') // seul problème : l'héritage
+  test('avertissement : seulement ce qui ne va pas, chaque compte une fois', () => {
+    const trop = (acl: string): string => fake(acl, acl).r.warning?.replace('ACL de X non restreinte après icacls, ', '') ?? ''
+    assert.equal(trop(`D:PAI(A;OICI;FA;;;${ME})(A;OICI;FA;;;BA)(A;OICIID;FR;;;BA)(A;OICI;FR;;;BA)`), 'accès en trop : Administrators, Administrators (hérité)')
+    assert.equal(trop(`D:AI(A;OICIID;FA;;;${ME})`), 'héritage non coupé')
+    assert.equal(trop(`D:PAI(A;OICI;FR;;;${ME})`), 'droits de l’utilisateur insuffisants')
+    assert.equal(trop(`D:AI(A;OICIID;FR;;;${ME})(A;OICIID;FA;;;SY)`), 'accès en trop : SYSTEM (hérité) ; héritage non coupé ; droits de l’utilisateur insuffisants')
     assert.equal(trop('D:NO_ACCESS_CONTROL'), 'liste d’accès vide ou absente')
   })
   test('autre compte encore présent après icacls : avertissement qui le nomme', () => {
@@ -469,7 +508,7 @@ describe('permissions Windows (ACL)', () => {
     try {
       mkdirSync(dir)
       assert.deepEqual(restrictWindowsAcl(dir, true), { ok: true, warning: null })
-      assert.deepEqual(realAcl(dir, parent).map(a => a.inherited), [false])
+      assert.deepEqual(realAcl(dir, parent).aces.map(a => a.inherited), [false])
       assert.deepEqual(readdirSync(dir), []) // fichier /save supprimé
     } finally {
       rmSync(parent, { recursive: true, force: true })
@@ -495,21 +534,89 @@ describe('permissions Windows (ACL)', () => {
       assert.equal(grant.status, 0, grant.stderr)
       mkdirSync(home)
       const before = realAcl(home, parent)
-      assert.equal(before.length, 2, 'accès hérité du groupe Utilisateurs absent : le test ne prouverait rien')
+      assert.equal(before.aces.length, 2, 'accès hérité du groupe Utilisateurs absent : le test ne prouverait rien')
       const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: path.join(home, 'vide') }
       const r = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
       assert.equal(r.status, 0, r.stderr)
       const sid = userSid()
       const dirAcl = realAcl(home, parent)
       assert.equal(aclRestricted(dirAcl, sid, true), true, JSON.stringify(dirAcl))
+      // Base dans le dossier : elle garde l'héritage d'un dossier déjà restreint, même après une autre ouverture.
+      const again = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
+      assert.equal(again.status, 0, again.stderr)
       const fileAcl = realAcl(path.join(home, 'ledger.db'), parent)
-      assert.equal(aclRestricted(fileAcl, sid, false), true, JSON.stringify(fileAcl))
+      assert.equal(fileAcl.isProtected, false)
+      assert.ok(fileAcl.aces.length > 0 && fileAcl.aces.every(a => a.sid === sid && a.inherited), JSON.stringify(fileAcl))
       assert.deepEqual(readdirSync(home).filter(n => n.endsWith('.tmp')), []) // fichier /save supprimé
       assert.equal(existsSync(path.join(home, 'token-ledger.log')), false) // aucun avertissement
     } finally {
       rmSync(parent, { recursive: true, force: true })
     }
   })
+  test('réel (Windows) : base hors du dossier, parent partagé ensuite → base toujours réservée à l’utilisateur', { skip: process.platform !== 'win32' }, () => {
+    const parent = privateTmp('token-ledger-acl-')
+    const shared = path.join(parent, 'partage')
+    const db = path.join(shared, 'x.db')
+    try {
+      mkdirSync(shared)
+      const env = { ...process.env, TOKEN_LEDGER_HOME: path.join(parent, 'token-ledger'), TOKEN_LEDGER_DB: db, TOKEN_LEDGER_PROJECTS_DIR: path.join(parent, 'vide') }
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+      const grant = spawnSync(findProgram('icacls') ?? '', [shared, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { encoding: 'utf8' })
+      assert.equal(grant.status, 0, grant.stderr)
+      assert.ok(realAcl(shared, parent).aces.some(a => a.sid === 'BU'), 'partage absent : le test ne prouverait rien')
+      const sid = userSid()
+      assert.deepEqual(realAcl(db, parent).aces.filter(a => a.sid !== sid), [])
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+  test('réel (Windows) : lecture seule sur une base hors du dossier → contrôle total rendu', { skip: process.platform !== 'win32' }, () => {
+    const parent = privateTmp('token-ledger-acl-')
+    const db = path.join(parent, 'x.db')
+    const home = process.env['TOKEN_LEDGER_HOME']
+    try {
+      writeFileSync(db, '')
+      const readOnly = spawnSync(findProgram('icacls') ?? '', [db, '/inheritance:r', '/grant:r', `*${userSid()}:R`], { encoding: 'utf8' })
+      assert.equal(readOnly.status, 0, readOnly.stderr)
+      // ACL relue plutôt qu'une écriture essayée : le compte des runners GitHub écrit malgré elle.
+      const sid = userSid()
+      assert.equal(aclRestricted(realAcl(db, parent), sid, false), false, 'droits encore suffisants : le test ne prouverait rien')
+      process.env['TOKEN_LEDGER_HOME'] = path.join(parent, 'token-ledger')
+      assert.deepEqual(restrictWindowsAcl(db, false), { ok: true, warning: null })
+      assert.equal(aclRestricted(realAcl(db, parent), sid, false), true)
+      writeFileSync(db, 'x')
+    } finally {
+      if (home === undefined) delete process.env['TOKEN_LEDGER_HOME']
+      else process.env['TOKEN_LEDGER_HOME'] = home
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+  for (const [what, inHome] of [['dossier token-ledger', true], ['base hors du dossier', false]] as const) {
+    test(`réel (Windows) : base existante en lecture seule (${what}) → droits rendus par la commande elle-même`, { skip: process.platform !== 'win32' }, () => {
+      const parent = privateTmp('token-ledger-acl-')
+      const home = path.join(parent, 'token-ledger')
+      const db = inHome ? path.join(home, 'ledger.db') : path.join(parent, 'x.db')
+      const target = inHome ? home : db
+      const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: db, TOKEN_LEDGER_PROJECTS_DIR: path.join(parent, 'vide') }
+      const list = () => spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
+      try {
+        const first = list()
+        assert.equal(first.status, 0, first.stderr)
+        const sid = userSid()
+        const readOnly = spawnSync(findProgram('icacls') ?? '', [target, '/inheritance:r', '/grant:r', `*${sid}:${inHome ? '(OI)(CI)RX' : 'R'}`], { encoding: 'utf8' })
+        assert.equal(readOnly.status, 0, readOnly.stderr)
+        assert.equal(aclRestricted(realAcl(target, parent), sid, inHome), false, 'droits encore suffisants : le test ne prouverait rien')
+        const again = list()
+        assert.equal(again.status, 0, again.stderr)
+        assert.equal(aclRestricted(realAcl(target, parent), sid, inHome), true)
+      } finally {
+        // Droits rendus même si le test échoue, sinon le dossier temporaire resterait.
+        spawnSync(findProgram('icacls') ?? '', [target, '/reset', '/T'], { encoding: 'utf8' })
+        rmSync(parent, { recursive: true, force: true })
+      }
+    })
+  }
   test('réel (Windows) : icacls en échec → avertissement dans le journal, base créée quand même', { skip: process.platform !== 'win32' }, () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-acl-'))
     try {

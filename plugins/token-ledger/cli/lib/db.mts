@@ -194,23 +194,33 @@ export function userSid(exec: Exec = defaultExec, env: NodeJS.ProcessEnv = proce
   return sid
 }
 
-type Ace = { sid: string; inherited: boolean }
+// allow : autorisation (sinon refus) ; mask : droits ; toChildren : vaut pour le dossier et pour tout ce qu'il contient.
+type Ace = { sid: string; inherited: boolean; allow: boolean; mask: number; toChildren: boolean }
+// isProtected : héritage coupé, un partage ultérieur du parent est sans effet.
+type Acl = { isProtected: boolean; aces: Ace[] }
+
+const MODIFY = 0x1301bf // « Modification » : lire, écrire, supprimer
+const RIGHTS: Readonly<Record<string, number>> = { FA: 0x1f01ff, GA: 0x1f01ff, FR: 0x120089, FW: 0x120116, FX: 0x1200a0 }
 
 // Entrées d'ACL lues dans un fichier « icacls /save » : nom de la cible, puis droits en SDDL, par exemple
 // D:PAI(A;OICI;FA;;;S-1-5-21-…)(A;OICIID;FA;;;SY). sid : SID, ou alias de deux lettres (SY, BA, BU…).
 // Tout ce qui n'est pas compris en entier est une erreur : un accès ignoré passerait pour des droits corrects.
-export function parseIcacls(text: string): Ace[] {
-  const list = /^D:[A-Z_]*((?:\([^()]*\))*)$/.exec(text.split(/\r?\n/)[1] ?? '')?.[1]
+export function parseIcacls(text: string): Acl {
+  const [, control = '', list] = /^D:([A-Z_]*)((?:\([^()]*\))*)$/.exec(text.split(/\r?\n/)[1] ?? '') ?? []
   if (list === undefined) throw new Error('format inattendu du fichier icacls /save')
-  return [...list.matchAll(/\(([^()]*)\)/g)].map(m => {
-    const [, flags = '', , , , sid] = (m[1] ?? '').split(';')
+  const aces = [...list.matchAll(/\(([^()]*)\)/g)].map(m => {
+    const [type, flags = '', rights = '', , , sid] = (m[1] ?? '').split(';')
     if (!sid) throw new Error('format inattendu du fichier icacls /save')
-    return { sid, inherited: /^(?:..)*ID/.test(flags) }
+    const has = (flag: string): boolean => new RegExp(`^(?:..)*${flag}`).test(flags)
+    // Droits inconnus : 0, donc insuffisants.
+    const mask = /^0x[\da-f]+$/i.test(rights) ? Number(rights) : (RIGHTS[rights] ?? 0)
+    return { sid, inherited: has('ID'), allow: type === 'A', mask, toChildren: has('OI') && has('CI') && !has('IO') && !has('NP') }
   })
+  return { isProtected: control.startsWith('P'), aces }
 }
 
 // Lit l'ACL par un fichier temporaire du dossier token-ledger (sans dépendre de TEMP), supprimé aussitôt.
-function readAcl(icacls: string, target: string, isDir: boolean, exec: Exec): Ace[] {
+function readAcl(icacls: string, target: string, isDir: boolean, exec: Exec): Acl {
   const dir = isDir ? target : ledgerHome()
   const name = `acl-${randomUUID()}.tmp`
   const file = path.join(dir, name)
@@ -231,23 +241,30 @@ function readAcl(icacls: string, target: string, isDir: boolean, exec: Exec): Ac
 }
 
 // Compte Administrateur intégré (RID 500) : icacls l'écrit LA, alias de celui de la machine, pas du domaine.
-export function resolveLocalAdmin(aces: readonly Ace[], sid: string | null, env: NodeJS.ProcessEnv = process.env): Ace[] {
+export function resolveLocalAdmin(acl: Acl, sid: string | null, env: NodeJS.ProcessEnv = process.env): Acl {
   const isLocalAdmin = sid !== null && sid.endsWith('-500') && env['USERDOMAIN'] !== undefined && env['USERDOMAIN'] === env['COMPUTERNAME']
-  return aces.map(a => (isLocalAdmin && a.sid === 'LA' ? { ...a, sid } : a))
+  return isLocalAdmin ? { ...acl, aces: acl.aces.map(a => (a.sid === 'LA' ? { ...a, sid } : a)) } : acl
 }
 
-// Vrai si seule l'entrée de l'utilisateur subsiste (et, pour un dossier, sans héritage).
-export function aclRestricted(aces: readonly Ace[], sid: string, isDir: boolean): boolean {
-  return aces.length > 0 && aces.every(a => a.sid === sid && (!isDir || !a.inherited))
+// Vrai si l'héritage est coupé, si seul l'utilisateur a accès, et s'il peut au moins modifier. isDir : dossier
+// token-ledger, dont les fichiers héritent ; sinon, fichier de base placé ailleurs.
+export function aclRestricted(acl: Acl, sid: string, isDir: boolean): boolean {
+  return aclProblems(acl, sid, isDir).length === 0
 }
 
 const ALIASES: Readonly<Record<string, string>> = { SY: 'SYSTEM', BA: 'Administrators', BU: 'Users', AU: 'Authenticated Users', WD: 'Everyone' }
 
-// Entrées qui empêchent les droits d'être corrects, une fois chacune ; l'accès normal de l'utilisateur n'y est pas.
-function extraAccess(aces: readonly Ace[], sid: string, isDir: boolean): string {
-  if (aces.length === 0) return 'liste d’accès vide ou absente'
-  const extra = aces.filter(a => !aclRestricted([a], sid, isDir))
-  return [...new Set(extra.map(a => `${a.sid === sid ? 'utilisateur courant' : (ALIASES[a.sid] ?? a.sid)}${a.inherited ? ' (hérité)' : ''}`))].join(', ')
+// Ce qui empêche les droits d'être corrects ; l'accès normal de l'utilisateur n'y est pas cité.
+function aclProblems({ isProtected, aces }: Acl, sid: string, isDir: boolean): string[] {
+  if (aces.length === 0) return ['liste d’accès vide ou absente']
+  const own = aces.filter(a => a.sid === sid)
+  const others = new Set(aces.filter(a => a.sid !== sid).map(a => `${ALIASES[a.sid] ?? a.sid}${a.inherited ? ' (hérité)' : ''}`))
+  const granted = own.filter(a => a.allow && (!isDir || a.toChildren)).reduce((mask, a) => mask | a.mask, 0)
+  const problems: string[] = []
+  if (others.size > 0) problems.push(`accès en trop : ${[...others].join(', ')}`)
+  if (!isProtected || own.some(a => a.inherited)) problems.push('héritage non coupé')
+  if ((granted & MODIFY) !== MODIFY || own.some(a => !a.allow)) problems.push('droits de l’utilisateur insuffisants')
+  return problems
 }
 
 function attempt<T>(fn: () => T): T | null {
@@ -267,14 +284,15 @@ export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = 
   // Droits accordés par SID ; par nom seulement si whoami n'a rien donné.
   const principal = sid === null ? windowsPrincipal(env) : `*${sid}`
   if (!principal) return { ok: false, warning: 'SID introuvable et USERNAME absent ou invalide : ACL non restreinte' }
-  const read = (): Ace[] => resolveLocalAdmin(readAcl(icacls, target, isDir, exec), sid, env)
+  const read = (): Acl => resolveLocalAdmin(readAcl(icacls, target, isDir, exec), sid, env)
   try {
     const before = sid === null ? null : attempt(read)
     if (sid !== null && before !== null && aclRestricted(before, sid, isDir)) return { ok: true, warning: null }
     exec(icacls, [target, '/inheritance:r', '/grant:r', `${principal}:${isDir ? '(OI)(CI)F' : 'F'}`])
     if (sid === null) return { ok: false, warning: `ACL de ${target} non vérifiée : whoami n’a pas donné le SID de l’utilisateur` }
     const after = read()
-    if (!aclRestricted(after, sid, isDir)) return { ok: false, warning: `ACL de ${target} non restreinte après icacls, accès en trop : ${extraAccess(after, sid, isDir)}` }
+    const problems = aclProblems(after, sid, isDir)
+    if (problems.length > 0) return { ok: false, warning: `ACL de ${target} non restreinte après icacls, ${problems.join(' ; ')}` }
     return { ok: true, warning: null }
   } catch (e) {
     return { ok: false, warning: `icacls a échoué sur ${target} : ${e instanceof Error ? e.message.split('\n')[0] : String(e)}` }
@@ -328,10 +346,12 @@ function clearWarned(): void {
   }
 }
 
+const inLedgerHome = (file: string): boolean => path.resolve(path.dirname(file)).toLowerCase() === path.resolve(ledgerHome()).toLowerCase()
+
 function secure(file: string): void {
   if (process.platform === 'win32') {
     const dir = path.dirname(file)
-    const ownDir = path.resolve(dir).toLowerCase() === path.resolve(ledgerHome()).toLowerCase()
+    const ownDir = inLedgerHome(file)
     const target = ownDir ? dir : file
     if (secured.has(target)) return
     const r = restrictWindowsAcl(target, ownDir)
@@ -352,6 +372,10 @@ function secure(file: string): void {
 
 export function openDb(file: string): DB {
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  // Windows : droits vérifiés avant l'ouverture, sinon une base en lecture seule échoue avant d'être réparée.
+  // Une base hors du dossier token-ledger doit d'abord exister : elle est restreinte après sa création.
+  const early = process.platform === 'win32' && file !== ':memory:' && (inLedgerHome(file) || existsSync(file))
+  if (early) secure(file)
   const db = new DatabaseSync(file)
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;')
   const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get()
@@ -371,7 +395,7 @@ export function openDb(file: string): DB {
     })
   } else db.exec(SCHEMA)
   db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING').run('schema_version', SCHEMA_VERSION)
-  if (file !== ':memory:') secure(file)
+  if (file !== ':memory:' && !early) secure(file)
   return db
 }
 
