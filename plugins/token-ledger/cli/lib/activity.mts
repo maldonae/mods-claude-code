@@ -94,16 +94,17 @@ function heredocs(lines: readonly string[]): TextBlock[] {
     if (word) lastAt.set(word, i)
   }
   const out: TextBlock[] = []
-  for (let i = 0; i < lines.length; i++) {
-    for (const m of (lines[i] ?? '').matchAll(/<<-?[ \t]*['"\\]?([\w-]+)/g)) {
-      const tag = m[1] ?? ''
-      if ((lastAt.get(tag) ?? -1) <= i) continue // jamais refermé
-      let end = i + 1
-      while (firstWord(lines[end] ?? '') !== tag) end++
-      out.push(blockAt(lines, i, end))
-      i = end
-      break
+  let i = 0
+  while (i < lines.length) {
+    const open = i
+    const tags = [...(lines[open] ?? '').matchAll(/<<-?[ \t]*['"\\]?([\w-]+)/g)].map(m => m[1] ?? '')
+    const tag = tags.find(t => (lastAt.get(t) ?? -1) > open) // les autres ne sont jamais refermés
+    if (tag !== undefined) {
+      i++
+      while (firstWord(lines[i] ?? '') !== tag) i++
+      out.push(blockAt(lines, open, i))
     }
+    i++
   }
   return out
 }
@@ -128,21 +129,30 @@ type MessageOption = { isFile: boolean; value: string; line: number }
 
 const OPTION = /(?:-[a-zA-Z]*([mF])|--(message|file))(?:=|\s+|(?=["'@$(-]))/y
 
+// Position juste après le guillemet fermant ; seuls les guillemets doubles ont un caractère d'échappement.
+function afterQuote(s: string, open: number, escape: string): number {
+  const quote = s[open]
+  let i = open + 1
+  while (i < s.length && s[i] !== quote) i += quote === '"' && s[i] === escape ? 2 : 1
+  return i + 1
+}
+
 // Position de l'option de message dans la suite d'un « git commit », hors guillemets ; null si une autre commande
 // commence avant elle.
 function findOption(rest: string, shell: Shell): { end: number; isFile: boolean } | null {
   const escape = shell === 'bash' ? '\\' : '`'
-  for (let i = 0; i < rest.length; i++) {
+  let i = 0
+  while (i < rest.length) {
     const c = rest[i] ?? ''
-    if (c === escape) i++
-    else if (c === '"' || c === "'") {
-      for (i++; i < rest.length && rest[i] !== c; i++) if (c === '"' && rest[i] === escape) i++
-    } else if (/[;|\n)]/.test(c) || (c === '&' && rest[i - 1] !== '>')) return null
-    else if (c === ' ' || c === '\t' || rest[i - 1] === '\n') {
-      OPTION.lastIndex = c === ' ' || c === '\t' ? i + 1 : i
+    const isBlank = c === ' ' || c === '\t'
+    if (/[;|\n)]/.test(c) || (c === '&' && rest[i - 1] !== '>')) return null
+    if (isBlank || rest[i - 1] === '\n') {
+      OPTION.lastIndex = isBlank ? i + 1 : i
       const m = OPTION.exec(rest)
       if (m) return { end: OPTION.lastIndex, isFile: m[1] === 'F' || m[2] === 'file' }
     }
+    if (c === '"' || c === "'") i = afterQuote(rest, i, escape)
+    else i += c === escape ? 2 : 1
   }
   return null
 }
@@ -173,7 +183,7 @@ const firstLine = (s: string): string | null => s.split(/\\n|\n/)[0]?.trim() || 
 
 // Mots d'une lecture de fichier qui ne sont pas le nom du fichier.
 const READERS = new Set(['cat', 'type', 'gc', 'get-content', 'raw', 'path', 'encoding', 'utf8', 'trim', 'out-string', 'join'])
-const namesIn = (s: string): string[] => s.split(/[^\p{L}\p{N}_.-]+/u).map(w => w.toLowerCase().replace(/^-+|^\.+|\.+$/g, '')).filter(w => w !== '')
+const namesIn = (s: string): string[] => (s.match(/[\p{L}\p{N}_][\p{L}\p{N}_.-]*/gu) ?? []).map(w => w.toLowerCase())
 
 // Sujet du dernier bloc écrit, avant le commit, dans un de ces fichiers ou variables. Nom entier : « msg » n'est pas « msg-long.txt ».
 function blockFor(lines: readonly string[], blocks: readonly TextBlock[], line: number, names: readonly string[]): string | null {
