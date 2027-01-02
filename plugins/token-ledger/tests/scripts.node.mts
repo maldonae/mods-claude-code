@@ -325,6 +325,22 @@ describe('avertissement SQLite de Node 22', () => {
     for (const args of others) emit(...args)
     assert.deepEqual(seen, others)
   })
+  // Sans le filtre, Node 22.18.0 écrit l'avertissement ; la CI lance ce test avec cette version.
+  for (const [what, script, args, input] of [
+    ['statusline', 'statusline.mts', [], JSON.stringify({ session_id: 'x', transcript_path: '/nulle/part.jsonl', cost: { total_cost_usd: 1 } })],
+    ['commande list', 'token-ledger.mts', ['list'], ''],
+  ] as const) {
+    test(`${what} : rien sur stderr`, () => {
+      const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-muet-'))
+      try {
+        const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: path.join(home, 'ledger.db'), TOKEN_LEDGER_PROJECTS_DIR: path.join(home, 'vide') }
+        const r = spawnSync(process.execPath, [path.join(root, 'cli', script), ...args], { env, input, encoding: 'utf8' })
+        assert.deepEqual([r.status, r.stderr], [0, ''])
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+  }
   // Échoue sans le filtre avec Node 22.18.0, qui affiche l'avertissement ; Node 24 récent ne l'affiche plus.
   test('hook réel : rien sur stderr, session importée', () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-muet-'))
@@ -501,6 +517,98 @@ describe('permissions Windows (ACL)', () => {
     const acl = `D:PAI(A;OICI;FA;;;${ME})(A;OICI;FR;;;${OTHER})`
     const { r } = fake(acl, acl, `"PC\\Jos\ufffd","${ME}"\r\n`, { ...LOCAL, USERNAME: 'José' })
     assert.deepEqual(r, { ok: false, warning: `ACL de X non restreinte après icacls, accès en trop : ${OTHER}` })
+  })
+  describe('fichiers de la base, dans le dossier token-ledger', () => {
+    const DIR = `D:PAI(A;OICI;FA;;;${ME})`
+    const MINE = `D:AI(A;ID;FA;;;${ME})`
+    // Faux icacls : droits du dossier, puis ceux des fichiers « ledger.db* » (null : lecture impossible).
+    const check = (dirAcl: string, files: readonly (readonly [name: string, sddl: string])[] | null): { r: Result; saves: number; changes: string[][] } => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-fichiers-'))
+      const db = path.join(dir, 'ledger.db')
+      let saves = 0
+      const changes: string[][] = []
+      const exec = (_: string, args: readonly string[]): string => {
+        if (args[0] === '/user') return `"PC\\demo","${ME}"\r\n`
+        if (args[1] !== '/save') changes.push(args.map(a => a.replaceAll(dir, 'X')))
+        else if (args[0] === dir) writeFileSync(args[2] ?? '', saved(dirAcl), 'utf16le')
+        else {
+          saves++
+          assert.equal(args[0], `${db}*`)
+          if (files === null) throw new Error(`Command failed: icacls ${args.join(' ')}\nPermission denied`)
+          writeFileSync(args[2] ?? '', files.map(([name, sddl]) => saved(sddl, name)).join(''), 'utf16le')
+        }
+        return ''
+      }
+      try {
+        const r = restrictWindowsAcl(dir, true, exec, LOCAL, db)
+        assert.deepEqual(readdirSync(dir), []) // fichiers /save supprimés
+        return { r: { ok: r.ok, warning: r.warning?.replaceAll(dir, 'X') ?? null }, saves, changes }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    test('droits hérités du dossier, ou réservés à l’utilisateur : rien à signaler', () => {
+      assert.deepEqual(check(DIR, [['ledger.db', MINE], ['ledger.db-wal', `D:PAI(A;;FA;;;${ME})`]]), { r: { ok: true, warning: null }, saves: 1, changes: [] })
+    })
+    test('accès ajouté sur la base ou sur une copie : signalé par fichier, rien n’est modifié', () => {
+      const { r, changes } = check(DIR, [['ledger.db', `D:AI(A;;FR;;;BU)(A;ID;FA;;;${ME})`], ['ledger.db-wal', MINE], ['ledger.db.bak-1', `D:AI(A;;FR;;;${OTHER})(A;;FR;;;WD)(A;ID;FA;;;${ME})`]])
+      assert.deepEqual(r, { ok: false, warning: `accès en trop sur ledger.db : Users ; accès en trop sur ledger.db.bak-1 : ${OTHER}, Everyone` })
+      assert.deepEqual(changes, [])
+    })
+    test('refus d’un autre compte : aucun accès, rien à signaler', () => {
+      assert.deepEqual(check(DIR, [['ledger.db', `D:AI(D;;FR;;;BU)(A;ID;FA;;;${ME})`]]).r, { ok: true, warning: null })
+    })
+    test('fichier sans liste d’accès : ouvert à tous, signalé', () => {
+      assert.deepEqual(check(DIR, [['ledger.db', 'D:NO_ACCESS_CONTROL']]).r, { ok: false, warning: 'accès en trop sur ledger.db : Everyone' })
+    })
+    test('accès du dossier hérité par la base : signalé une seule fois, pour le dossier', () => {
+      const { r } = check(`D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;${ME})`, [['ledger.db', `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`]])
+      assert.deepEqual(r, { ok: false, warning: 'ACL de X non restreinte après icacls, accès en trop : SYSTEM' })
+    })
+    test('accès en trop sur le dossier et sur la base : les deux sont signalés', () => {
+      const { r } = check(`D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;${ME})`, [['ledger.db', `D:AI(A;;FR;;;BU)(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`]])
+      assert.equal(r.warning, 'ACL de X non restreinte après icacls, accès en trop : SYSTEM ; accès en trop sur ledger.db : Users')
+    })
+    test('lecture impossible : réessayée une fois (un fichier -wal peut disparaître), puis signalée, même texte à chaque fois', () => {
+      const one = check(DIR, null)
+      assert.equal(one.saves, 2)
+      assert.equal(one.r.ok, false)
+      assert.match(one.r.warning ?? '', /^droits de ledger\.db\* non lus : /)
+      assert.equal(check(DIR, null).r.warning, one.r.warning)
+    })
+  })
+  test('réel (Windows) : accès ajouté directement sur ledger.db → signalé une fois, laissé en place, puis retiré', { skip: process.platform !== 'win32' }, () => {
+    const parent = privateTmp('token-ledger-acl-')
+    const home = path.join(parent, 'token-ledger')
+    const db = path.join(home, 'ledger.db')
+    const log = path.join(home, 'token-ledger.log')
+    const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: db, TOKEN_LEDGER_PROJECTS_DIR: path.join(parent, 'vide') }
+    const list = (): void => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+    }
+    const icacls = (...args: string[]): void => {
+      const r = spawnSync(findProgram('icacls') ?? '', args, { encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+    }
+    try {
+      list()
+      list() // base déjà créée : droits hérités, rien à signaler
+      assert.equal(existsSync(log), false)
+      icacls(db, '/grant', '*S-1-5-32-545:R')
+      list()
+      list()
+      const lines = readFileSync(log, 'utf8').trim().split('\n')
+      assert.equal(lines.length, 1, lines.join('\n'))
+      assert.match(lines[0] ?? '', / permissions : accès en trop sur ledger\.db : Users /)
+      assert.ok(realAcl(db, parent).aces.some(a => a.sid === 'BU'), 'le mod ne doit pas modifier les droits du fichier')
+      icacls(db, '/reset')
+      list()
+      assert.equal(existsSync(path.join(home, 'droits-avertis.txt')), false)
+      assert.deepEqual(readdirSync(home).filter(n => n.endsWith('.tmp')), [])
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
   })
   test('réel (Windows) : dossier accentué aux droits corrects, aucun avertissement', { skip: process.platform !== 'win32' }, () => {
     const parent = privateTmp('token-ledger-accent-')

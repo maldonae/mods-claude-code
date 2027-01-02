@@ -1,13 +1,13 @@
 // Rattrapage : importe les sessions dont un transcript a changé depuis son dernier import.
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 
 import { dbPath, ledgerHome, projectsDir } from './config.mts'
 import { openDb, type DB } from './db.mts'
 import { listTranscripts } from './ingest.mts'
 import { interruptedSessions, reportInterrupted, safeCause } from './journal.mts'
 import { appendLog } from './log.mts'
+import { DatabaseSync } from './sqlite.mts'
 
 // Une session dont un transcript a été écrit il y a moins de 10 min est ignorée. 10 min, car c'est :
 //   - la durée maximale d'une commande Bash de Claude Code : une session active peut se taire jusque-là ;

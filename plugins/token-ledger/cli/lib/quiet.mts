@@ -1,5 +1,5 @@
-// Node 22 annonce node:sqlite comme expérimental sur stderr. Le hook doit rester muet : cet avertissement
-// seul est masqué, tous les autres passent. À appeler avant le chargement de node:sqlite.
+// Node 22 annonce node:sqlite comme expérimental sur stderr. Le hook et la statusline doivent rester muets : cet
+// avertissement seul est masqué, tous les autres passent. À appeler avant le chargement de node:sqlite (voir sqlite.mts).
 
 const isSqliteNotice = (warning: unknown, type: unknown): boolean => {
   const name = typeof type === 'object' && type !== null ? (type as { type?: unknown }).type : type
