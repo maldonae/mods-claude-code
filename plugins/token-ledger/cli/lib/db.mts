@@ -4,12 +4,12 @@
 import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 
 import { ledgerHome, logPath } from './config.mts'
 import { appendLog } from './log.mts'
 import type { Pricing } from './pricing.mts'
 import { execProgram } from './program.mts'
+import { DatabaseSync } from './sqlite.mts'
 
 export type DB = DatabaseSync
 
@@ -205,8 +205,10 @@ const RIGHTS: Readonly<Record<string, number>> = { FA: 0x1f01ff, GA: 0x1f01ff, F
 // Entrées d'ACL lues dans un fichier « icacls /save » : nom de la cible, puis droits en SDDL, par exemple
 // D:PAI(A;OICI;FA;;;S-1-5-21-…)(A;OICIID;FA;;;SY). sid : SID, ou alias de deux lettres (SY, BA, BU…).
 // Tout ce qui n'est pas compris en entier est une erreur : un accès ignoré passerait pour des droits corrects.
-export function parseIcacls(text: string): Acl {
-  const [, control = '', list] = /^D:([A-Z_]*)((?:\([^()]*\))*)$/.exec(text.split(/\r?\n/)[1] ?? '') ?? []
+export const parseIcacls = (text: string): Acl => parseSddl(text.split(/\r?\n/)[1] ?? '')
+
+function parseSddl(sddl: string): Acl {
+  const [, control = '', list] = /^D:([A-Z_]*)((?:\([^()]*\))*)$/.exec(sddl) ?? []
   if (list === undefined) throw new Error('format inattendu du fichier icacls /save')
   const aces = [...list.matchAll(/\(([^()]*)\)/g)].map(m => {
     const [type, flags = '', rights = '', , , sid] = (m[1] ?? '').split(';')
@@ -219,15 +221,14 @@ export function parseIcacls(text: string): Acl {
   return { isProtected: control.startsWith('P'), aces }
 }
 
-// Lit l'ACL par un fichier temporaire du dossier token-ledger (sans dépendre de TEMP), supprimé aussitôt.
-function readAcl(icacls: string, target: string, isDir: boolean, exec: Exec): Acl {
-  const dir = isDir ? target : ledgerHome()
+// Texte de « icacls /save », par un fichier temporaire du dossier token-ledger (sans dépendre de TEMP), supprimé aussitôt.
+function saveAcl<T>(icacls: string, target: string, dir: string, exec: Exec, parse: (text: string) => T): T {
   const name = `acl-${randomUUID()}.tmp`
   const file = path.join(dir, name)
   try {
-    if (!isDir) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
     exec(icacls, [target, '/save', file])
-    return parseIcacls(readFileSync(file, 'utf16le'))
+    return parse(readFileSync(file, 'utf16le'))
   } catch (e) {
     // Nom aléatoire retiré du message : l'avertissement doit rester identique d'une ouverture à l'autre.
     throw new Error((e instanceof Error ? e.message : String(e)).replaceAll(name, 'acl.tmp'))
@@ -275,25 +276,64 @@ function attempt<T>(fn: () => T): T | null {
   }
 }
 
+// Accès donnés directement sur la base ou un fichier de même début (-wal, -shm, -journal, copies .bak), dans le dossier
+// token-ledger. Seulement signalés : l'utilisateur a pu les ajouter. Ceux hérités du dossier sont traités avec lui ; un
+// fichier déplacé garde ceux de son ancien dossier, marqués « hérités » eux aussi : ils sont signalés.
+function fileAccessWarning(icacls: string, db: string, exec: Exec, readable: (acl: Acl) => Acl, sid: string, dirAcl: Acl): string | null {
+  const fromDir = new Set(dirAcl.aces.filter(a => a.allow).map(a => a.sid))
+  const name = path.basename(db)
+  const parse = (text: string): string[] => {
+    const lines = text.split(/\r?\n/).filter(l => l !== '')
+    if (lines.length === 0 || lines.length % 2 !== 0) throw new Error('format inattendu du fichier icacls /save')
+    return lines.flatMap((file, i) => {
+      if (i % 2 !== 0) return []
+      const { aces } = readable(parseSddl(lines[i + 1] ?? ''))
+      const extra = aces.filter(a => a.allow && a.sid !== sid && !(a.inherited && fromDir.has(a.sid)))
+      const names = extra.map(a => `${ALIASES[a.sid] ?? a.sid}${a.inherited ? ' (hérité)' : ''}`)
+      const others = aces.length === 0 ? ['Everyone'] : [...new Set(names)] // sans liste d'accès : ouvert à tous
+      return others.length > 0 ? [`accès en trop sur ${file} : ${others.join(', ')}`] : []
+    })
+  }
+  // Chemin normalisé : avec « * », icacls refuse les « / ».
+  const read = (): string[] => saveAcl(icacls, `${path.resolve(db)}*`, path.dirname(db), exec, parse)
+  try {
+    return (attempt(read) ?? read()).join(' ; ') || null // second essai : un fichier -wal a pu disparaître pendant la lecture
+  } catch (e) {
+    return `droits de ${name}* non lus : ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`
+  }
+}
+
 const secured = new Set<string>()
 
-export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = defaultExec, env: NodeJS.ProcessEnv = process.env): { ok: boolean; warning: string | null } {
+type Restriction = { ok: boolean; warning: string | null }
+
+// Restreint target à l'utilisateur. db : base du dossier target, dont les fichiers sont relus ensuite.
+export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = defaultExec, env: NodeJS.ProcessEnv = process.env, db: string | null = null): Restriction {
   const icacls = env['TOKEN_LEDGER_ICACLS'] || 'icacls'
   // Vérification impossible (whoami ou /save en échec) : le dossier est restreint quand même, puis signalé.
   const sid = attempt(() => userSid(exec, env))
   // Droits accordés par SID ; par nom seulement si whoami n'a rien donné.
   const principal = sid === null ? windowsPrincipal(env) : `*${sid}`
   if (!principal) return { ok: false, warning: 'SID introuvable et USERNAME absent ou invalide : ACL non restreinte' }
-  const read = (): Acl => resolveLocalAdmin(readAcl(icacls, target, isDir, exec), sid, env)
+  const read = (): Acl => resolveLocalAdmin(saveAcl(icacls, target, isDir ? target : ledgerHome(), exec, parseIcacls), sid, env)
+  const own = restrictTarget(target, isDir, exec, icacls, principal, sid, read)
+  // Sans droits lisibles sur le dossier, ceux des fichiers ne le seraient pas non plus : un seul avertissement.
+  if (db === null || sid === null || own.acl === undefined) return { ok: own.ok, warning: own.warning }
+  const files = fileAccessWarning(icacls, db, exec, acl => resolveLocalAdmin(acl, sid, env), sid, own.acl)
+  return files === null ? { ok: own.ok, warning: own.warning } : { ok: false, warning: own.warning === null ? files : `${own.warning} ; ${files}` }
+}
+
+// acl : droits lus en dernier ; absente si icacls ou whoami a échoué.
+function restrictTarget(target: string, isDir: boolean, exec: Exec, icacls: string, principal: string, sid: string | null, read: () => Acl): Restriction & { acl?: Acl } {
   try {
     const before = sid === null ? null : attempt(read)
-    if (sid !== null && before !== null && aclRestricted(before, sid, isDir)) return { ok: true, warning: null }
+    if (sid !== null && before !== null && aclRestricted(before, sid, isDir)) return { ok: true, warning: null, acl: before }
     exec(icacls, [target, '/inheritance:r', '/grant:r', `${principal}:${isDir ? '(OI)(CI)F' : 'F'}`])
     if (sid === null) return { ok: false, warning: `ACL de ${target} non vérifiée : whoami n’a pas donné le SID de l’utilisateur` }
     const after = read()
     const problems = aclProblems(after, sid, isDir)
-    if (problems.length > 0) return { ok: false, warning: `ACL de ${target} non restreinte après icacls, ${problems.join(' ; ')}` }
-    return { ok: true, warning: null }
+    if (problems.length > 0) return { ok: false, warning: `ACL de ${target} non restreinte après icacls, ${problems.join(' ; ')}`, acl: after }
+    return { ok: true, warning: null, acl: after }
   } catch (e) {
     return { ok: false, warning: `icacls a échoué sur ${target} : ${e instanceof Error ? e.message.split('\n')[0] : String(e)}` }
   }
@@ -354,7 +394,7 @@ function secure(file: string): void {
     const ownDir = inLedgerHome(file)
     const target = ownDir ? dir : file
     if (secured.has(target)) return
-    const r = restrictWindowsAcl(target, ownDir)
+    const r = restrictWindowsAcl(target, ownDir, defaultExec, process.env, ownDir && existsSync(file) ? file : null)
     if (r.warning) warnOnce(`permissions : ${r.warning} (la base reste utilisable)`)
     else if (!ownDir) warnOnce(`permissions : ${file} restreint, mais pas son dossier (TOKEN_LEDGER_DB hors du dossier token-ledger) : -journal/-wal non couverts`)
     else clearWarned()

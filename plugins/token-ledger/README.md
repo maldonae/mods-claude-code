@@ -470,12 +470,13 @@ Repérés en relecture, pas encore corrigés.
 - **Compte affiché par son SID** : l'avertissement dit seulement ce qui ne va pas (accès en trop, héritage non coupé, droits de l'utilisateur insuffisants), et désigne les autres comptes par leur SID (`S-1-5-21-…`), sauf quelques comptes connus comme `SYSTEM` ou `Administrators`. Pour voir les noms : `icacls <dossier>`.
 - **Fichier `acl-….tmp` oublié** : si le processus est tué pendant la lecture des droits, ce fichier peut rester dans le dossier `token-ledger`. Il ne contient que le nom du dossier (ou de la base) et ses droits ; vous pouvez le supprimer.
 - **Fichier `/save` falsifiable** : un compte qui peut déjà écrire dans le dossier `token-ledger` pourrait falsifier le fichier `/save` qui y est écrit. Cela peut faire croire à des droits corrects et laisser le dossier sans restriction, sans avertissement. L'avertissement n'est pas une frontière de sécurité.
-- **Fichier ouvert à la main** : seuls les droits du dossier sont relus. Un accès ajouté directement sur `ledger.db` n'est pas signalé.
+- **Accès ajouté directement sur un fichier** : pour `ledger.db` et les fichiers dont le nom commence pareil (`-wal`, copies `.bak`), il est signalé dans `token-ledger.log`, mais pas retiré. Une copie déplacée depuis un dossier partagé garde ses anciens accès : elle est signalée aussi. Pour revenir aux droits du dossier : `icacls <fichier> /reset`. Les autres fichiers du dossier (journal, réglages) ne sont pas relus.
 
 **PR et commits**
 
 - **Fusion manquée** : si la session qui fusionne une PR est importée avant celle qui l'a créée, l'état reste « inconnu ». `token-ledger ingest --all --force` le corrige en général.
 - **PR de même numéro dans deux dépôts** : créées depuis le même dossier de projet, elles sont confondues ; la dernière importée remplace l'autre.
+- **Plusieurs commits dans une même commande** : seul le premier est lu. Une correction faite dans le second n'est comptée que si elle est retrouvée dans git (`token-ledger ingest`).
 - **PR créée par un script** : si la commande lancée ne contient pas elle-même `gh pr create` (`./publier.sh`, `node publier.mjs`), la PR n'est pas comptée, même si Claude Code la signale.
 - **« Commits Claude (git) » surestimé** après un `git commit --amend`, un rebase ou la suppression d'une branche : les anciens commits restent comptés.
 - **Plusieurs PR créées par une même commande** : seule la première est comptée. Si l'une d'elles existait déjà (message « already exists »), la PR créée est comptée quand son URL est la seule autre à occuper une ligne entière, ou quand Claude Code la signale ; sinon, aucune ne l'est.
