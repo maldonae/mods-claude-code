@@ -270,6 +270,7 @@ describe('qa-guardian/hooks/checks.ts', () => {
       "grep -n 'git commit' f.md | head",
       'echo "lance git commit" >> f.md',
       `if true; then printf '%s' "git com"'mit'; fi`,
+      "cd D:/p && A=1 grep -c 'git commit' f.md | sort | tail -3",
     ]) {
       assert.equal(commitIntent(command), null, command)
     }
@@ -287,6 +288,13 @@ describe('qa-guardian/hooks/checks.ts', () => {
       "echo 'git commit -am x' > s && ./s",
       "echo 'git commit -am x' > s; if A=1 ./s; then ls; fi",
       `eval "$(echo 'git commit -am x')"`,
+      "echo 'git commit -am x' > s; out=$(bash s)",
+      `echo 'git commit -am x' > s; echo "r: $(./s)"`,
+      "echo 'git commit -am x' > s && chmod +x s && timeout 60 ./s",
+      "echo 'git commit -am x' > s && time ./s",
+      `echo 'git commit -am x' | sudo "bash"`,
+      "echo 'git commit -am x' | env $SHELL",
+      "echo 'git commit -am x' | outil-inconnu",
       `bash -c "$(echo 'git commit -am x')"`,
       "$(echo 'git commit -am x')",
       'echo "$(git commit -am x)"',

@@ -515,22 +515,29 @@ function commitArgs(args: readonly string[]): CommitArgs {
   return { isAll, hasPaths }
 }
 
-/** `isRun` : le texte analysé vient d'une ligne qui exécute ce qu'elle reçoit. */
+/** `isRun` : le texte analysé vient d'une ligne qui peut exécuter ce qu'elle affiche ou écrit. */
 type State = { cwd: Cwd; hasStaged: boolean; isRun: boolean }
 
 // Commandes dont les arguments sont du texte : `sed 's/a/git commit/' f.md` ne committe rien.
 const TEXT_ONLY = /^(sed|grep|egrep|fgrep|rg|echo|printf)$/
-const RUNNER =
-  /^(.*[\\/])?((ba|z|da|k|fi)?sh|ssh|eval|source|xargs|pwsh|powershell|cmd|wsl|docker|python[\d.]*|node|perl|ruby)(\.exe)?$/i
+// Commandes qui n'exécutent pas ce qu'elles lisent ou écrivent.
+const HARMLESS =
+  /^(sed|grep|egrep|fgrep|rg|echo|printf|cat|head|tail|wc|sort|uniq|cut|tr|tee|diff|ls|pwd|cd|pushd|popd|mkdir|touch|cp|mv|rm|chmod|date|sleep|test|\[|\[\[|true|false|:|exit|fi|done|git|gh)$/
 
-/** Une commande de la ligne peut-elle exécuter un texte affiché ou écrit par une autre (`echo … | sh`, `./script`) ? */
-function hasRunner(items: readonly Item[]): boolean {
+/** Nom de la commande, après les mots-clés et les affectations (`if A=1 grep …`) ; `undefined` s'il n'y en a pas. */
+const commandName = (words: readonly Word[]): string | undefined =>
+  words.find(w => !KEYWORD.test(w.text) && !/^\w+=/.test(w.text))?.text
+
+/**
+ * La ligne peut-elle exécuter un texte affiché ou écrit par une de ses commandes (`echo … | sh`, `time ./script`) ?
+ * Dans le doute (commande inconnue, `$(…)`), oui.
+ */
+function canRunText(items: readonly Item[]): boolean {
   return items.some(item => {
     if (typeof item === 'string') return false
-    // `if A=1 ./script` : le nom de la commande vient après les mots-clés et les affectations.
-    const name = item.find(w => !KEYWORD.test(w.text) && !/^\w+=/.test(w.text))
-    if (name && /^[$`.]|[\\/]/.test(name.text)) return true
-    return item.some(w => (w === name || w.nested.length === 0) && RUNNER.test(w.text))
+    if (item.some(w => w.hasCode)) return true
+    const name = commandName(item)
+    return name !== undefined && !HARMLESS.test(name)
   })
 }
 
@@ -553,7 +560,7 @@ function intentOf(call: GitCall, state: State): CommitIntent {
 function findCommit({ items, bodies }: Tokens, shell: Shell, state: State, size: number): CommitIntent {
   const pushed: Cwd[] = []
   const subshells: Cwd[] = []
-  const isRun = state.isRun || hasRunner(items)
+  const isRun = state.isRun || canRunText(items)
   // Commit trouvé dans un texte (`bash -c "…"`) : ne sert que si la ligne n'en contient pas un vrai.
   let inText: CommitIntent = null
   const search = (text: string, isDocument = false): void => {
@@ -594,11 +601,8 @@ function findCommit({ items, bodies }: Tokens, shell: Shell, state: State, size:
         if (STAGES.has(call.sub)) state.hasStaged = true
       }
     }
-    const isText = shell === 'Bash' && !isRun && TEXT_ONLY.test(name)
-    for (const word of item) {
-      if (isText && !word.hasCode) continue
-      for (const text of word.nested) search(text)
-    }
+    if (shell === 'Bash' && !isRun && TEXT_ONLY.test(commandName(item) ?? '')) continue
+    for (const word of item) for (const text of word.nested) search(text)
   }
   for (const { text, isDocument } of bodies) search(text, isDocument)
   return inText
