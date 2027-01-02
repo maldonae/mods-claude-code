@@ -7,6 +7,7 @@ import {
   RELAY_DIR,
   baseName,
   buildForkPrompt,
+  cancelEffect,
   createLauncher,
   finalize,
   freePath,
@@ -57,7 +58,8 @@ async function fail($: EngineInterface, message: string, signal?: AbortSignal): 
 // Claude rédige la fiche sur une copie de la conversation (sans outils) ; le mod l'écrit
 // dans un fichier neuf, jamais par-dessus un fichier existant. Après une annulation (`signal`), plus
 // aucun effet : ni fichier, ni copie, ni changement d'état, qui appartient peut-être au relais suivant.
-async function runRelay($: EngineInterface, surface: Surface, signal: AbortSignal): Promise<void> {
+// Une fois le fichier écrit, la fiche est terminée (`finish`) : elle ne s'annule plus.
+async function runRelay($: EngineInterface, surface: Surface, signal: AbortSignal, finish: () => void): Promise<void> {
   const set = (next: Phase): Promise<Phase> => update($, phase, v => (signal.aborted ? v : next))
   await set('writing')
   await update($, error, v => (signal.aborted ? v : null))
@@ -82,26 +84,29 @@ async function runRelay($: EngineInterface, surface: Surface, signal: AbortSigna
     }
     if (signal.aborted) return
     await $.fs.write(path, sheet.doc)
+    const isCancelled = signal.aborted
+    if (!isCancelled) finish()
     // Une fiche suspecte est écrite pour être relue, mais son prompt n'est pas proposé à coller.
     const isCopyable = sheet.suspect === undefined
+    const note = sheet.masked > 0 ? `\n${sheet.masked} secret(s) remplacé(s) par [masqué].` : ''
+    const warning = isCopyable
+      ? ''
+      : `\n⚠ formulation suspecte (« ${sheet.suspect} ») : ` +
+        'prompt de reprise non copié. Relis la fiche avant de la donner à une nouvelle session.'
+    if (isCancelled) {
+      logLines($, `relay › annulé, mais la fiche était déjà écrite : ${path}${note}${warning}`)
+      return
+    }
     await update($, outcome, () => ({ path, resume: isCopyable ? sheet.resume : '' }))
     await set('done')
-    await update($, isSnoozed, v => (signal.aborted ? v : true))
-    if (signal.aborted) {
-      logLines($, `relay › annulé, mais la fiche était déjà écrite : ${path}`)
-      return
-    }
-    const note = sheet.masked > 0 ? `\n${sheet.masked} secret(s) remplacé(s) par [masqué].` : ''
+    await update($, isSnoozed, () => true)
     if (!isCopyable) {
       $.ui.toast('relay : formulation suspecte dans la fiche, prompt non copié')
-      logLines(
-        $,
-        `relay › fiche écrite : ${path}${note}\n⚠ formulation suspecte (« ${sheet.suspect} ») : ` +
-          'prompt de reprise non copié. Relis la fiche avant de la donner à une nouvelle session.',
-      )
+      logLines($, `relay › fiche écrite : ${path}${note}${warning}`)
       return
     }
-    const copied = await $.ui.copy({ text: sheet.resume, surface })
+    // Copie impossible : la fiche est écrite quand même, le prompt figure dans le transcript.
+    const copied = await $.ui.copy({ text: sheet.resume, surface }).catch(() => ({ isCopied: false }))
     logLines($, `relay › fiche écrite : ${path}${copied.isCopied ? ' (prompt copié)' : ''}${note}\n\n${sheet.resume}`)
   } catch (err) {
     await fail($, err instanceof Error ? err.message : String(err), signal)
@@ -198,14 +203,15 @@ export const register: Register = on => {
     // Clic parti d'un affichage périmé : la bande de la fiche en cours reste en place.
     const ignored = (): void => $.ui.toast('relay : clic ignoré, une fiche est déjà en cours d’écriture')
     const ask = () => (launcher.isBusy() ? ignored() : update($, phase, () => 'confirm'))
-    const cancel = () => {
-      if (launcher.cancel()) $.ui.toast('relay : fiche annulée')
-      return toIdle()
+    const cancel = async () => {
+      const { isReset, toast } = cancelEffect(launcher.cancel(), await read($, phase))
+      if (isReset) await toIdle()
+      if (toast) $.ui.toast(toast)
     }
     // Retour synchrone : la chaîne ui.press ne dépend pas de la durée du fork ; les erreurs vont à fail.
     const confirm = (): void => {
       const isStarted = launcher.start(
-        signal => runRelay($, surface, signal),
+        (signal, finish) => runRelay($, surface, signal, finish),
         err => fail($, err instanceof Error ? err.message : String(err)),
       )
       if (!isStarted) ignored()
