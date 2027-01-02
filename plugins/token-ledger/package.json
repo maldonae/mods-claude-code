@@ -1,6 +1,6 @@
 {
   "name": "token-ledger",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Tokens, coût estimé et activité de Claude Code par session et par projet (SQLite local, aucune dépendance)",
   "type": "module",
