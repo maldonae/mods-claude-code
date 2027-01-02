@@ -1,7 +1,7 @@
 // Statusline (lecture incrémentale) et hook SessionEnd (silencieux, code retour 0).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -565,6 +565,10 @@ describe('permissions Windows (ACL)', () => {
       const { r } = check(`D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;${ME})`, [['ledger.db', `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`]])
       assert.deepEqual(r, { ok: false, warning: 'ACL de X non restreinte après icacls, accès en trop : SYSTEM' })
     })
+    test('accès hérité d’un autre dossier (fichier déplacé) : signalé', () => {
+      const { r } = check(DIR, [['ledger.db.bak-1', `D:AI(A;ID;FR;;;BU)(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`]])
+      assert.deepEqual(r, { ok: false, warning: 'accès en trop sur ledger.db.bak-1 : Users (hérité), SYSTEM (hérité)' })
+    })
     test('accès en trop sur le dossier et sur la base : les deux sont signalés', () => {
       const { r } = check(`D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;${ME})`, [['ledger.db', `D:AI(A;;FR;;;BU)(A;ID;FA;;;SY)(A;ID;FA;;;${ME})`]])
       assert.equal(r.warning, 'ACL de X non restreinte après icacls, accès en trop : SYSTEM ; accès en trop sur ledger.db : Users')
@@ -606,6 +610,28 @@ describe('permissions Windows (ACL)', () => {
       list()
       assert.equal(existsSync(path.join(home, 'droits-avertis.txt')), false)
       assert.deepEqual(readdirSync(home).filter(n => n.endsWith('.tmp')), [])
+    } finally {
+      rmSync(parent, { recursive: true, force: true })
+    }
+  })
+  test('réel (Windows) : base écrite avec des « / », copie déplacée depuis un dossier partagé → signalée', { skip: process.platform !== 'win32' }, () => {
+    const parent = privateTmp('token-ledger-acl-')
+    const home = path.join(parent, 'token-ledger')
+    const shared = path.join(parent, 'partage')
+    const db = path.join(home, 'ledger.db').replaceAll('\\', '/')
+    try {
+      mkdirSync(home)
+      mkdirSync(shared)
+      const grant = spawnSync(findProgram('icacls') ?? '', [shared, '/grant', '*S-1-5-32-545:(OI)(CI)R'], { encoding: 'utf8' })
+      assert.equal(grant.status, 0, grant.stderr)
+      assert.deepEqual(restrictWindowsAcl(home, true), { ok: true, warning: null })
+      writeFileSync(db, '')
+      assert.deepEqual(restrictWindowsAcl(home, true, undefined, process.env, db), { ok: true, warning: null })
+      writeFileSync(path.join(shared, 'copie'), '')
+      renameSync(path.join(shared, 'copie'), path.join(home, 'ledger.db.bak-1')) // garde les droits de l'ancien dossier
+      const r = restrictWindowsAcl(home, true, undefined, process.env, db)
+      assert.equal(r.ok, false)
+      assert.match(r.warning ?? '', /^accès en trop sur ledger\.db\.bak-1 : .*Users \(hérité\)/)
     } finally {
       rmSync(parent, { recursive: true, force: true })
     }

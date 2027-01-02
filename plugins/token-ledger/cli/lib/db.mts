@@ -277,8 +277,10 @@ function attempt<T>(fn: () => T): T | null {
 }
 
 // Accès donnés directement sur la base ou un fichier de même début (-wal, -shm, -journal, copies .bak), dans le dossier
-// token-ledger. Seulement signalés : l'utilisateur a pu les ajouter. Ceux du dossier, hérités, sont traités avec lui.
-function fileAccessWarning(icacls: string, db: string, exec: Exec, readable: (acl: Acl) => Acl, sid: string): string | null {
+// token-ledger. Seulement signalés : l'utilisateur a pu les ajouter. Ceux hérités du dossier sont traités avec lui ; un
+// fichier déplacé garde ceux de son ancien dossier, marqués « hérités » eux aussi : ils sont signalés.
+function fileAccessWarning(icacls: string, db: string, exec: Exec, readable: (acl: Acl) => Acl, sid: string, dirAcl: Acl): string | null {
+  const fromDir = new Set(dirAcl.aces.filter(a => a.allow).map(a => a.sid))
   const name = path.basename(db)
   const parse = (text: string): string[] => {
     const lines = text.split(/\r?\n/).filter(l => l !== '')
@@ -286,12 +288,14 @@ function fileAccessWarning(icacls: string, db: string, exec: Exec, readable: (ac
     return lines.flatMap((file, i) => {
       if (i % 2 !== 0) return []
       const { aces } = readable(parseSddl(lines[i + 1] ?? ''))
-      const direct = aces.filter(a => a.allow && !a.inherited && a.sid !== sid).map(a => ALIASES[a.sid] ?? a.sid)
-      const others = aces.length === 0 ? ['Everyone'] : [...new Set(direct)] // sans liste d'accès : ouvert à tous
+      const extra = aces.filter(a => a.allow && a.sid !== sid && !(a.inherited && fromDir.has(a.sid)))
+      const names = extra.map(a => `${ALIASES[a.sid] ?? a.sid}${a.inherited ? ' (hérité)' : ''}`)
+      const others = aces.length === 0 ? ['Everyone'] : [...new Set(names)] // sans liste d'accès : ouvert à tous
       return others.length > 0 ? [`accès en trop sur ${file} : ${others.join(', ')}`] : []
     })
   }
-  const read = (): string[] => saveAcl(icacls, `${db}*`, path.dirname(db), exec, parse)
+  // Chemin normalisé : avec « * », icacls refuse les « / ».
+  const read = (): string[] => saveAcl(icacls, `${path.resolve(db)}*`, path.dirname(db), exec, parse)
   try {
     return (attempt(read) ?? read()).join(' ; ') || null // second essai : un fichier -wal a pu disparaître pendant la lecture
   } catch (e) {
@@ -314,24 +318,24 @@ export function restrictWindowsAcl(target: string, isDir: boolean, exec: Exec = 
   const read = (): Acl => resolveLocalAdmin(saveAcl(icacls, target, isDir ? target : ledgerHome(), exec, parseIcacls), sid, env)
   const own = restrictTarget(target, isDir, exec, icacls, principal, sid, read)
   // Sans droits lisibles sur le dossier, ceux des fichiers ne le seraient pas non plus : un seul avertissement.
-  if (db === null || sid === null || own.isUnread) return { ok: own.ok, warning: own.warning }
-  const files = fileAccessWarning(icacls, db, exec, acl => resolveLocalAdmin(acl, sid, env), sid)
+  if (db === null || sid === null || own.acl === undefined) return { ok: own.ok, warning: own.warning }
+  const files = fileAccessWarning(icacls, db, exec, acl => resolveLocalAdmin(acl, sid, env), sid, own.acl)
   return files === null ? { ok: own.ok, warning: own.warning } : { ok: false, warning: own.warning === null ? files : `${own.warning} ; ${files}` }
 }
 
-// isUnread : icacls a échoué, les droits ne sont pas connus.
-function restrictTarget(target: string, isDir: boolean, exec: Exec, icacls: string, principal: string, sid: string | null, read: () => Acl): Restriction & { isUnread?: boolean } {
+// acl : droits lus en dernier ; absente si icacls ou whoami a échoué.
+function restrictTarget(target: string, isDir: boolean, exec: Exec, icacls: string, principal: string, sid: string | null, read: () => Acl): Restriction & { acl?: Acl } {
   try {
     const before = sid === null ? null : attempt(read)
-    if (sid !== null && before !== null && aclRestricted(before, sid, isDir)) return { ok: true, warning: null }
+    if (sid !== null && before !== null && aclRestricted(before, sid, isDir)) return { ok: true, warning: null, acl: before }
     exec(icacls, [target, '/inheritance:r', '/grant:r', `${principal}:${isDir ? '(OI)(CI)F' : 'F'}`])
     if (sid === null) return { ok: false, warning: `ACL de ${target} non vérifiée : whoami n’a pas donné le SID de l’utilisateur` }
     const after = read()
     const problems = aclProblems(after, sid, isDir)
-    if (problems.length > 0) return { ok: false, warning: `ACL de ${target} non restreinte après icacls, ${problems.join(' ; ')}` }
-    return { ok: true, warning: null }
+    if (problems.length > 0) return { ok: false, warning: `ACL de ${target} non restreinte après icacls, ${problems.join(' ; ')}`, acl: after }
+    return { ok: true, warning: null, acl: after }
   } catch (e) {
-    return { ok: false, isUnread: true, warning: `icacls a échoué sur ${target} : ${e instanceof Error ? e.message.split('\n')[0] : String(e)}` }
+    return { ok: false, warning: `icacls a échoué sur ${target} : ${e instanceof Error ? e.message.split('\n')[0] : String(e)}` }
   }
 }
 

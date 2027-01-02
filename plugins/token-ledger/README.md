@@ -470,7 +470,7 @@ Repérés en relecture, pas encore corrigés.
 - **Compte affiché par son SID** : l'avertissement dit seulement ce qui ne va pas (accès en trop, héritage non coupé, droits de l'utilisateur insuffisants), et désigne les autres comptes par leur SID (`S-1-5-21-…`), sauf quelques comptes connus comme `SYSTEM` ou `Administrators`. Pour voir les noms : `icacls <dossier>`.
 - **Fichier `acl-….tmp` oublié** : si le processus est tué pendant la lecture des droits, ce fichier peut rester dans le dossier `token-ledger`. Il ne contient que le nom du dossier (ou de la base) et ses droits ; vous pouvez le supprimer.
 - **Fichier `/save` falsifiable** : un compte qui peut déjà écrire dans le dossier `token-ledger` pourrait falsifier le fichier `/save` qui y est écrit. Cela peut faire croire à des droits corrects et laisser le dossier sans restriction, sans avertissement. L'avertissement n'est pas une frontière de sécurité.
-- **Accès ajouté directement sur un fichier** : pour `ledger.db` et les fichiers dont le nom commence pareil (`-wal`, copies `.bak`), il est signalé dans `token-ledger.log`, mais pas retiré. Pour revenir aux droits du dossier : `icacls <fichier> /reset`. Les autres fichiers du dossier (journal, réglages) ne sont pas relus.
+- **Accès ajouté directement sur un fichier** : pour `ledger.db` et les fichiers dont le nom commence pareil (`-wal`, copies `.bak`), il est signalé dans `token-ledger.log`, mais pas retiré. Une copie déplacée depuis un dossier partagé garde ses anciens accès : elle est signalée aussi. Pour revenir aux droits du dossier : `icacls <fichier> /reset`. Les autres fichiers du dossier (journal, réglages) ne sont pas relus.
 
 **PR et commits**
 
