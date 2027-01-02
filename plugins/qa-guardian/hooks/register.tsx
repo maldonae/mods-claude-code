@@ -8,6 +8,7 @@ import {
   checkFiles,
   commitIntent,
   denyText,
+  fromGitBash,
   headline,
   isForbiddenFile,
   linesOf,
@@ -22,7 +23,7 @@ import {
   unclearText,
   worst,
 } from './checks'
-import type { AddedLine, Pm } from './checks'
+import type { AddedLine, Pm, Shell } from './checks'
 
 const isEnabled = atom({ plugin: 'qa-guardian', key: 'isEnabled' } as const, true)
 const isRunning = atom({ plugin: 'qa-guardian', key: 'isRunning' } as const, false)
@@ -61,6 +62,23 @@ async function resolvePlace($: EngineInterface, cwd: string | undefined, gitArgs
   const r = await git($, { cwd }, [...gitArgs, 'rev-parse', '--show-toplevel', '--absolute-git-dir']).catch(() => null)
   const [root, gitDir] = r?.exitCode === 0 ? splitNames(r.stdout) : []
   return root && gitDir ? { cwd: root, gitDir } : null
+}
+
+/** Où vérifier un commit ; `null` : dépôt de `--git-dir` / `--work-tree` introuvable. */
+async function placeOf(
+  $: EngineInterface,
+  { cwd, gitArgs }: { cwd?: string; gitArgs?: string[] },
+  shell: Shell,
+): Promise<Place | null> {
+  // Git Bash écrit `/d/projet` pour `D:/projet`, que git lancé sans shell ne comprend pas. Sous Linux et macOS,
+  // `D:/projet` n'existe pas : le chemin d'origine est gardé.
+  const drive = cwd === undefined ? undefined : fromGitBash(cwd)
+  const driveArgs = gitArgs?.map(fromGitBash) ?? []
+  if (shell === 'Bash' && (drive !== cwd || driveArgs.some((a, i) => a !== gitArgs?.[i]))) {
+    const found = await resolvePlace($, drive, driveArgs)
+    if (found) return gitArgs ? found : { cwd: drive }
+  }
+  return gitArgs ? resolvePlace($, cwd, gitArgs) : { cwd }
 }
 
 // Sans shell, Windows ne lance pas `pnpm.cmd` directement : on repasse par cmd.exe.
@@ -261,7 +279,7 @@ export const register: Register = on => {
 
     if ('unclear' in intent) return { deny: unclearText(intent.unclear) }
 
-    const place = intent.gitArgs ? await resolvePlace($, intent.cwd, intent.gitArgs) : { cwd: intent.cwd }
+    const place = await placeOf($, intent, e.tool)
     if (!place) return { deny: unclearText('dépôt introuvable avec --git-dir / --work-tree') }
     const done = await runQa($, intent.scope, 'commit', place)
     if (done.level === 'block') return { deny: denyText(done) }

@@ -310,6 +310,36 @@ test('--git-dir / --work-tree : le dépôt visé par la commande est celui véri
   expect(diffs.length > 0 && diffs.every(a => a.startsWith('git -C D:/autre --git-dir D:/depots/x.git --work-tree D:/autre '))).toBe(true)
 })
 
+test('chemin Git Bash /d/… : le dépôt de D:/ est vérifié', async ($, on) => {
+  const { raw } = engine(on, { staged: ['.env'], diff: '', resolved: 'D:/projet\nD:/projet/.git\n' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+  const diffs = () => raw.splice(0).filter(a => a.includes(' diff '))
+  for (const command of ['cd /d/projet && git commit -m "x"', 'git -C /d/projet commit -m "x"']) {
+    expect(await $.tool.call({ tool: 'Bash', command })).toMatchObject({ deny: expect.stringContaining('.env') })
+    const ran = diffs()
+    expect(ran.length > 0 && ran.every(a => a.startsWith('git -C D:/projet -c '))).toBe(true)
+  }
+  const gitDir = 'git --git-dir /d/projet/.git --work-tree /d/projet commit -m "x"'
+  expect(await $.tool.call({ tool: 'Bash', command: gitDir })).toMatchObject({ deny: expect.stringContaining('.env') })
+  expect(raw[0]).toContain('--git-dir D:/projet/.git --work-tree D:/projet')
+  raw.length = 0
+  // En PowerShell, /d/projet est un vrai chemin du lecteur courant.
+  await $.tool.call({ tool: 'PowerShell', command: 'cd /d/projet; git commit -m "x"' })
+  expect(diffs().every(a => a.startsWith('git -C /d/projet -c '))).toBe(true)
+})
+
+test('chemin /d/… qui n\'est pas un lecteur (Linux, macOS) : gardé tel quel', async ($, on) => {
+  const { raw } = engine(on, { staged: ['.env'], diff: '' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+
+  expect(await $.tool.call({ tool: 'Bash', command: 'cd /d/projet && git commit -m "x"' })).toMatchObject({
+    deny: expect.stringContaining('.env'),
+  })
+  const diffs = raw.filter(a => a.includes(' diff '))
+  expect(diffs.length > 0 && diffs.every(a => a.startsWith('git -C /d/projet -c '))).toBe(true)
+})
+
 test('commande non analysable : commit refusé sans rien lancer, sauf /qa off', async ($, on) => {
   const { ran } = engine(on, { staged: ['src/a.ts'], diff: '' })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
