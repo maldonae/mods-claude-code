@@ -9,6 +9,7 @@ import {
   checkFiles,
   commitIntent,
   denyText,
+  fromGitBash,
   headline,
   isForbiddenFile,
   linesOf,
@@ -310,6 +311,35 @@ describe('qa-guardian/hooks/checks.ts', () => {
       assert.deepEqual(commitIntent(`${before}; git commit -am x`), { scope: 'all' }, before)
     }
     assert.deepEqual(commitIntent("(ls)# l'essai\ngit commit -m x"), { scope: 'staged' })
+  })
+
+  test('commitIntent : bornes des heredocs', () => {
+    const body = "l'état\ncd -\n"
+    for (const command of [
+      `cat <<'FIN'\n${body}FIN\ngit commit -am x`,
+      `cat <<-EOF > f\n${body}\t EOF \ngit commit -am x`,
+      `cat <<\\EOF\r\n${body}EOF\r\ngit commit -am x`,
+      `X=$(cat <<EOF\n${body}EOF\n)\ngit commit -am x`,
+      `X=$(cat <<EOF\n${body}EOF); git commit -am x`,
+      `cat <<EOF && git commit -am x\n${body}EOF`,
+      'cat <<EOF\nEOF\ngit commit -am x',
+      'echo $((1<<2))\ngit commit -am x',
+    ]) {
+      assert.deepEqual(commitIntent(command), { scope: 'all' }, command)
+    }
+  })
+
+  test('commitIntent : temps raisonnable sur une longue commande', () => {
+    const start = performance.now()
+    commitIntent(Array.from({ length: 2000 }, (_, i) => `cat <<a${i}x`).join('\n'))
+    commitIntent(`cat <<${'a'.repeat(200_000)}`)
+    assert.ok(performance.now() - start < 2000)
+  })
+
+  test('fromGitBash : /d/projet devient D:/projet', () => {
+    assert.equal(fromGitBash('/d/mon projet/x'), 'D:/mon projet/x')
+    assert.equal(fromGitBash('/C'), 'C:/')
+    for (const path of ['/dev/x', '/tmp', 'd/x', 'D:/x', '//d/x', '']) assert.equal(fromGitBash(path), path)
   })
 
   test('commitIntent : un heredoc exécuté reste refusé s\'il est illisible', () => {

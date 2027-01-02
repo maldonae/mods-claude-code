@@ -165,9 +165,47 @@ type Tokens = { items: Item[]; bodies: Body[]; isOpen: boolean }
 const ESCAPE: Record<Shell, string> = { Bash: '\\', PowerShell: '`' }
 // En Bash, « \ » n'échappe ici que ces caractères : `cd D:\projets` garde ses séparateurs.
 const BASH_ESCAPABLE = /[\s"'`$&|;<>(){}\\#*?!~]/
-// Heredoc Bash : son texte n'est pas du code pour la ligne qui le porte.
-const HEREDOC =
-  /(?<!<)<<(?!<)-?[ \t]*\\?(["']?)((?<=["'])[^"'\n]+|[^\s"'\\;|&<>()$`]+)\1([^\n]*)\n([\s\S]*?\n)??[ \t]*\2[ \t]*(?=\r?\n|\)|$)/
+// Début d'un heredoc Bash : `<<EOF`, `<<-'EOF'`, `<<\EOF`.
+const HEREDOC = /(?<!<)<<(?!<)-?[ \t]*\\?(?:"([^"]+)"|'([^']+)'|([^\s"'\\;|&<>()$`]+))/g
+
+/** Ce qui suit le mot de fin d'un heredoc sur sa ligne (rien, ou `)…`) ; `null` si la ligne n'est pas cette fin. */
+function afterDelimiter(line: string, delimiter: string): string | null {
+  const text = line.trimStart()
+  if (!text.startsWith(delimiter)) return null
+  const rest = text.slice(delimiter.length).trimStart()
+  return rest === '' || rest.startsWith(')') ? rest : null
+}
+
+/** Retire les heredocs : leur texte n'est pas du code pour la ligne qui les porte. */
+function takeHeredocs(command: string): { code: string; bodies: Body[] } {
+  const lines = command.split('\n')
+  const code: string[] = []
+  const bodies: Body[] = []
+  let next = 0
+  while (next < lines.length) {
+    let line = lines[next] ?? ''
+    next += 1
+    let from = 0
+    while (from >= 0) {
+      HEREDOC.lastIndex = from
+      const m = HEREDOC.exec(line)
+      if (!m) break
+      const delimiter = m[1] ?? m[2] ?? m[3] ?? ''
+      const end = lines.findIndex((l, i) => i >= next && afterDelimiter(l, delimiter) !== null)
+      if (end < 0) {
+        from = HEREDOC.lastIndex // jamais fermé : ce n'est pas un heredoc
+        continue
+      }
+      line = line.slice(0, m.index) + line.slice(m.index + m[0].length)
+      bodies.push({ text: lines.slice(next, end).join('\n'), isDocument: !RUNS_INPUT.test(line) })
+      line += afterDelimiter(lines[end] ?? '', delimiter) ?? ''
+      next = end + 1
+      from = 0
+    }
+    code.push(line)
+  }
+  return { code: code.join('\n'), bodies }
+}
 
 /** Fin du commentaire qui commence en `i` (`#`, ou `<# … #>` en PowerShell) ; `i` si ce n'en est pas un. */
 function endOfComment(s: string, i: number, shell: Shell, isWordStart: boolean): number {
@@ -268,13 +306,7 @@ const PS_BLOCK = /^(if|elseif|while|until|for|foreach|switch|catch|param|functio
 
 /** Découpe une ligne en commandes et en mots, guillemets résolus, redirections retirées. */
 function tokenize(command: string, shell: Shell): Tokens {
-  const bodies: Body[] = []
-  let s = command
-  for (let m = HEREDOC.exec(s); shell === 'Bash' && m; m = HEREDOC.exec(s)) {
-    const line = s.slice(s.lastIndexOf('\n', m.index) + 1, m.index) + (m[3] ?? '')
-    bodies.push({ text: m[4] ?? '', isDocument: !RUNS_INPUT.test(line) })
-    s = s.slice(0, m.index) + (m[3] ?? '') + s.slice(m.index + m[0].length)
-  }
+  const { code: s, bodies } = shell === 'Bash' ? takeHeredocs(command) : { code: command, bodies: [] }
   const items: Item[] = []
   let words: Word[] = []
   let word: Word | null = null
@@ -545,7 +577,7 @@ function intentOf(call: GitCall, state: State): CommitIntent {
   if (call.sub !== 'commit') {
     return call.hasUnknown && call.rest.includes('commit') ? { unclear: 'option git inconnue avant commit' } : null
   }
-  const cwd = call.dirs.reduce(joinPath, state.cwd)
+  const cwd = call.dirs.reduce((base: Cwd, dir) => joinPath(base, dir), state.cwd)
   if (cwd === null) return { unclear: 'dossier du commit inconnu (cd sans chemin lisible)' }
   const args = commitArgs(call.rest)
   const scope: Scope = state.hasStaged ? 'worktree' : args.isAll || args.hasPaths ? 'all' : 'staged'
@@ -619,6 +651,11 @@ export function commitIntent(command: string, shell: Shell = 'Bash'): CommitInte
     return /\bgit\b[\s\S]*\bcommit\b/i.test(command) ? { unclear: 'guillemet ou parenthèse jamais fermé' } : null
   }
   return findCommit(tokens, shell, { cwd: undefined, hasStaged: false, isRun: false }, command.length)
+}
+
+/** Chemin Git Bash (`/d/projet`) en chemin Windows (`D:/projet`) ; les autres sont rendus tels quels. */
+export function fromGitBash(path: string): string {
+  return path.replace(/^\/([a-z])(?:\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:/`)
 }
 
 export function unclearText(why: string): string {

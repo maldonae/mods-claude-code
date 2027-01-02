@@ -33,6 +33,7 @@ Le résultat s'affiche dans une bande au-dessus du prompt : **vert** si tout est
 - Les valeurs des secrets ne sont jamais recopiées (bande, rapport, message de refus) : seulement `fichier:ligne — type`.
 - Tests et lint passent par le gestionnaire détecté (pnpm, yarn, npm), sans shell, avec `CI=1`.
 - Si le dépôt du commit est introuvable (`cd $dossier`, `~`, `git init` dans la même commande), le commit est bloqué : Claude doit donner le chemin complet.
+- Les chemins Git Bash sont compris : `/d/projet` est cherché dans `D:/projet`.
 - Un commit dont la commande n'est pas analysable (guillemet non fermé, `cd -`, option git inconnue) est bloqué aussi.
 - `--git-dir` et `--work-tree` sont suivis : c'est le dépôt visé par la commande qui est vérifié. Les variables `GIT_DIR` et `GIT_WORK_TREE` ne le sont pas.
 - Si une même ligne contient plusieurs commits, un seul est vérifié.
