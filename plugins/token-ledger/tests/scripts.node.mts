@@ -579,9 +579,12 @@ describe('permissions Windows (ACL)', () => {
       writeFileSync(db, '')
       const readOnly = spawnSync(findProgram('icacls') ?? '', [db, '/inheritance:r', '/grant:r', `*${userSid()}:R`], { encoding: 'utf8' })
       assert.equal(readOnly.status, 0, readOnly.stderr)
-      assert.throws(() => writeFileSync(db, 'x'), 'écriture encore possible : le test ne prouverait rien')
+      // ACL relue plutôt qu'une écriture essayée : le compte des runners GitHub écrit malgré elle.
+      const sid = userSid()
+      assert.equal(aclRestricted(realAcl(db, parent), sid, false), false, 'droits encore suffisants : le test ne prouverait rien')
       process.env['TOKEN_LEDGER_HOME'] = path.join(parent, 'token-ledger')
       assert.deepEqual(restrictWindowsAcl(db, false), { ok: true, warning: null })
+      assert.equal(aclRestricted(realAcl(db, parent), sid, false), true)
       writeFileSync(db, 'x')
     } finally {
       if (home === undefined) delete process.env['TOKEN_LEDGER_HOME']
@@ -589,6 +592,31 @@ describe('permissions Windows (ACL)', () => {
       rmSync(parent, { recursive: true, force: true })
     }
   })
+  for (const [what, inHome] of [['dossier token-ledger', true], ['base hors du dossier', false]] as const) {
+    test(`réel (Windows) : base existante en lecture seule (${what}) → droits rendus par la commande elle-même`, { skip: process.platform !== 'win32' }, () => {
+      const parent = privateTmp('token-ledger-acl-')
+      const home = path.join(parent, 'token-ledger')
+      const db = inHome ? path.join(home, 'ledger.db') : path.join(parent, 'x.db')
+      const target = inHome ? home : db
+      const env = { ...process.env, TOKEN_LEDGER_HOME: home, TOKEN_LEDGER_DB: db, TOKEN_LEDGER_PROJECTS_DIR: path.join(parent, 'vide') }
+      const list = () => spawnSync(process.execPath, [path.join(ROOT, 'cli', 'token-ledger.mts'), 'list'], { env, encoding: 'utf8' })
+      try {
+        const first = list()
+        assert.equal(first.status, 0, first.stderr)
+        const sid = userSid()
+        const readOnly = spawnSync(findProgram('icacls') ?? '', [target, '/inheritance:r', '/grant:r', `*${sid}:${inHome ? '(OI)(CI)RX' : 'R'}`], { encoding: 'utf8' })
+        assert.equal(readOnly.status, 0, readOnly.stderr)
+        assert.equal(aclRestricted(realAcl(target, parent), sid, inHome), false, 'droits encore suffisants : le test ne prouverait rien')
+        const again = list()
+        assert.equal(again.status, 0, again.stderr)
+        assert.equal(aclRestricted(realAcl(target, parent), sid, inHome), true)
+      } finally {
+        // Droits rendus même si le test échoue, sinon le dossier temporaire resterait.
+        spawnSync(findProgram('icacls') ?? '', [target, '/reset', '/T'], { encoding: 'utf8' })
+        rmSync(parent, { recursive: true, force: true })
+      }
+    })
+  }
   test('réel (Windows) : icacls en échec → avertissement dans le journal, base créée quand même', { skip: process.platform !== 'win32' }, () => {
     const home = mkdtempSync(path.join(os.tmpdir(), 'token-ledger-acl-'))
     try {

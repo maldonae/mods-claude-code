@@ -346,10 +346,12 @@ function clearWarned(): void {
   }
 }
 
+const inLedgerHome = (file: string): boolean => path.resolve(path.dirname(file)).toLowerCase() === path.resolve(ledgerHome()).toLowerCase()
+
 function secure(file: string): void {
   if (process.platform === 'win32') {
     const dir = path.dirname(file)
-    const ownDir = path.resolve(dir).toLowerCase() === path.resolve(ledgerHome()).toLowerCase()
+    const ownDir = inLedgerHome(file)
     const target = ownDir ? dir : file
     if (secured.has(target)) return
     const r = restrictWindowsAcl(target, ownDir)
@@ -370,6 +372,10 @@ function secure(file: string): void {
 
 export function openDb(file: string): DB {
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  // Windows : droits vérifiés avant l'ouverture, sinon une base en lecture seule échoue avant d'être réparée.
+  // Une base hors du dossier token-ledger doit d'abord exister : elle est restreinte après sa création.
+  const early = process.platform === 'win32' && file !== ':memory:' && (inLedgerHome(file) || existsSync(file))
+  if (early) secure(file)
   const db = new DatabaseSync(file)
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;')
   const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get()
@@ -389,7 +395,7 @@ export function openDb(file: string): DB {
     })
   } else db.exec(SCHEMA)
   db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING').run('schema_version', SCHEMA_VERSION)
-  if (file !== ':memory:') secure(file)
+  if (file !== ':memory:' && !early) secure(file)
   return db
 }
 
