@@ -12,7 +12,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "node --test tests/unit.node.mts tests/integration.node.mts tests/scripts.node.mts tests/journal.node.mts tests/background.node.mts tests/update.node.mts tests/program.node.mts tests/order.node.mts tests/isolation.node.mts",
+    "test": "node --test tests/unit.node.mts tests/detection.node.mts tests/integration.node.mts tests/scripts.node.mts tests/journal.node.mts tests/background.node.mts tests/update.node.mts tests/program.node.mts tests/order.node.mts tests/isolation.node.mts",
     "test:mod": "claude plugin test .",
     "typecheck": "tsc -p tsconfig.node.json",
     "fixtures": "node tests/fixtures/make-fixtures.mts"

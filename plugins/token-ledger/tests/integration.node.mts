@@ -624,7 +624,7 @@ describe('motif de PR corrigé', () => {
   })
 })
 
-describe('message « already exists » : les URL de la sortie ne comptent pas', () => {
+describe('message « already exists » : seule une PR vraiment créée compte', () => {
   const url = (n: number): string => `https://github.com/a/b/pull/${n}`
   const gh = 'a pull request for branch "x" into branch "main" already exists:'
   const github = 'pull request create failed: GraphQL: A pull request already exists for acme:x. (createPullRequest)'
@@ -650,9 +650,9 @@ describe('message « already exists » : les URL de la sortie ne comptent pas', 
     ['PowerShell 5.1, gh.exe : et fins de ligne Windows', 'PowerShell', 'gh pr create --fill 2>&1; Write-Output fini', `gh.exe : ${ps51}`.replaceAll('\n', '\r\n')],
     ['message de GitHub, Bash', 'Bash', 'gh pr create --head acme:x --fill || gh pr view 12 --json url', `${github}\n${url(12)}`],
     ['message de GitHub, PowerShell', 'PowerShell', 'gh pr create --fill 2>&1; gh pr view 12', `gh : ${github}\n${url(12)}`],
-    ['limite connue : deux créations, la première existait', 'Bash', 'gh pr create -H a; gh pr create -H b', `${gh}\n${url(12)}\n${url(15)}`],
   ]
   const counted: Case[] = [
+    ['deux créations, la première existait', 'Bash', 'gh pr create -H a; gh pr create -H b', `${gh}\n${url(12)}\n${url(14)}`],
     ['création confirmée par Claude Code, Bash', 'Bash', 'gh pr create -H a; gh pr create -H b', `${gh}\n${url(12)}\n${url(15)}`, 15],
     ['création confirmée par Claude Code, PowerShell', 'PowerShell', 'gh pr create -H a 2>&1; gh pr create -H b', `gh : ${ps51}\n${url(15)}`, 15],
     ['titre de commit qui parle de PR existante', 'Bash', 'git log --oneline -1 && gh pr create --fill', `abc1234 fix: handle pull request already exists\n${url(14)}`],
@@ -676,7 +676,7 @@ describe('PR annoncée par deux sessions', () => {
     return at
   }
   const rows = (db: DB): string[] => (db.prepare("SELECT p.ref, p.state, (SELECT COUNT(*) FROM activity_events e WHERE e.type = 'pr' AND e.ref = p.ref) AS events FROM pull_requests p ORDER BY p.ref").all() as { ref: string; state: string; events: number }[]).map(r => `${r.ref} ${r.state} ${r.events}`)
-  const falseClaim: [string, string, unknown] = ['grep -rn "gh pr create" .', url, { pr: { number: 12, url, action: 'created' } }]
+  const falseClaim: [string, string, unknown] = ['gh pr create -t x', url, { pr: { number: 12, url, action: 'created' } }]
 
   test('la fausse annonce disparaît : la vraie PR et son état restent, quel que soit l’ordre', async () => {
     const creator = write('createur', 20, [['gh pr create -t x', url]])
@@ -723,7 +723,7 @@ describe('PR qui n’est plus annoncée : coût compté une seule fois', () => {
     writeFileSync(at, lines.map(o => `${JSON.stringify(o)}\n`).join(''))
     return at
   }
-  const search = (op?: unknown): Step => ['grep -rn "gh pr create" .', url, 1_000_000, op]
+  const search = (op?: unknown): Step => [op ? 'gh pr create -t x' : 'grep -rn "gh pr create" .', url, 1_000_000, op]
   const fix: Step = ['git commit -m "fix: c"', '[feat/x abc1234] fix: c', 200_000]
   const before = [search({ pr: { number: 12, url, action: 'created' } }), fix]
   const after = [search(), fix, ['ls', 'x', 0] satisfies Step] // la même session, reprise, n'annonce plus la PR

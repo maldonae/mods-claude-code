@@ -81,6 +81,7 @@ export function toPattern(source: string): Pattern {
 export type ActivityConfig = {
   prCreate: Pattern[]
   prFailureMarkers: Pattern[]
+  prIgnore: ReadonlySet<string> // URL en minuscules, sans barre finale
   reviewSkills: Pattern[]
   reviewAgents: Pattern[]
   reviewSlash: Pattern[]
@@ -104,6 +105,12 @@ const section = (doc: YamlValue, key: string): { [k: string]: YamlValue } => {
   return isMap(v) ? v : {}
 }
 
+function ignoredUrl(raw: string): string {
+  const url = raw.trim().toLowerCase().replace(/\/$/, '')
+  if (!/^https:\/\/[^\s/]+\/\S+\/(?:pull|-\/merge_requests)\/\d+$/.test(url)) throw new Error(`activity : pr_create.ignore_urls attend l'URL complète d'une PR, pas « ${raw} »`)
+  return url
+}
+
 export function parseActivity(doc: YamlValue): ActivityConfig {
   const pr = section(doc, 'pr_create')
   const review = section(doc, 'review')
@@ -117,6 +124,7 @@ export function parseActivity(doc: YamlValue): ActivityConfig {
   return {
     prCreate: strings(pr['commands']).map(toPattern),
     prFailureMarkers: strings(pr['failure_markers']).map(toPattern),
+    prIgnore: new Set(strings(pr['ignore_urls']).map(ignoredUrl)),
     reviewSkills: strings(review['skills']).map(toPattern),
     reviewAgents: strings(review['agent_patterns']).map(toPattern),
     reviewSlash: strings(review['slash_commands']).map(toPattern),

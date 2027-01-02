@@ -354,12 +354,20 @@ Un motif est un texte, insensible à la casse, ou une regex `/…/i`. En génér
 
 | Motif | `gh pr create --fill` | `gh -R org/depot pr create --fill` |
 | --- | --- | --- |
-| `gh pr create` | reconnue | non reconnue |
+| `gh pr create` | reconnue | reconnue |
 | `pr create` | non reconnue | non reconnue |
 | `gh -R org/depot pr create` | non reconnue | reconnue |
 | `/\bgh\b.*\bpr create\b/i` | reconnue | reconnue |
 
-La regex est plus large : elle compte aussi `echo gh pr create`.
+L'option `-R` / `--repo` de `gh` et `glab` est ignorée par la comparaison. La regex est plus large : elle compte aussi `echo gh pr create`.
+
+**Ignorer une PR** : ajoutez son URL complète dans `pr_create.ignore_urls`, puis lancez `token-ledger ingest --all --force`. Elle est retirée de la base, même si le transcript de sa session a disparu, et ne revient pas aux imports suivants.
+
+```yaml
+pr_create:
+  ignore_urls:
+    - https://github.com/org/depot/pull/3
+```
 
 ## Comment les événements sont détectés
 
@@ -367,7 +375,7 @@ Chaque événement a une **confiance** : `certain` (vu dans un appel d'outil ou 
 
 | Événement | Signal | Confiance |
 | --- | --- | --- |
-| **PR créée** | appel Bash ou PowerShell `gh pr create` / `glab mr create` (motifs configurables) dont le résultat n'est pas en erreur ; numéro et URL lus dans `toolUseResult.gitOperation.pr` ou dans la sortie. Une création échouée (erreur, « already exists »…) n'est pas comptée, ni une commande qui ne fait que citer `gh pr create` (recherche, message de commit) ou l'appelle avec `--help`, `--dry-run` ou `--web`. Un `gitOperation.pr` « created » compte même si la commande n'est pas reconnue. | certain ; probable sans numéro ni URL |
+| **PR créée** | appel Bash ou PowerShell `gh pr create` / `glab mr create` (motifs configurables) dont le résultat n'est pas en erreur ; numéro et URL lus dans `toolUseResult.gitOperation.pr` ou dans la sortie. Une création échouée (erreur, « already exists »…) n'est pas comptée, ni une commande qui ne fait que citer `gh pr create` (recherche, message de commit) ou l'appelle avec `--help`, `--dry-run` ou `--web`. Un `gitOperation.pr` « created » ne compte que si la commande est reconnue : Claude Code l'envoie aussi pour une simple recherche. | certain ; probable sans numéro ni URL |
 | **Code review** | outil `Skill` (`code-review`…), outil `Agent`/`Task` dont le type ou la description correspond, slash command `/code-review`, `gh pr review`/`gh pr comment` réussis. Une seule revue par tour (`/code-review` puis son Skill = 1). | certain |
 | **Correction** | commit réussi (sha lu dans `gitOperation.commit`, `[branche sha]` ou `git log --oneline`) dont le sujet commence par `fix`, `hotfix`, `bugfix`, **ou** commit fait après une revue ou après un échec de tests/CI dans la même session ; commits git portant le trailer Claude et un préfixe `fix` absents des transcripts. | probable |
 | **PR mergée** | `gitOperation.pr` « merged » (ex. `gh pr merge`), ou l'état lu par `gh`/`glab` si la plateforme est activée. | certain |
@@ -468,31 +476,20 @@ Repérés en relecture, pas encore corrigés.
 
 - **Fusion manquée** : si la session qui fusionne une PR est importée avant celle qui l'a créée, l'état reste « inconnu ». `token-ledger ingest --all --force` le corrige en général.
 - **PR de même numéro dans deux dépôts** : créées depuis le même dossier de projet, elles sont confondues ; la dernière importée remplace l'autre.
-- **Fausse PR signalée par Claude Code** : `gitOperation.pr` est repris tel quel. Claude Code peut l'annoncer à tort, par exemple quand une recherche contient `gh pr create` et affiche l'URL d'une PR. Ce signal l'emporte aussi sur un message « already exists » : s'il est faux, la PR existante est comptée.
+- **PR créée par un script** : si la commande lancée ne contient pas elle-même `gh pr create` (`./publier.sh`, `node publier.mjs`), la PR n'est pas comptée, même si Claude Code la signale.
 - **« Commits Claude (git) » surestimé** après un `git commit --amend`, un rebase ou la suppression d'une branche : les anciens commits restent comptés.
-- **Plusieurs PR créées par une même commande** : seule la première est comptée. Si l'une d'elles existait déjà (message « already exists »), aucune URL de la sortie n'est comptée, même celle d'une PR vraiment créée, sauf si Claude Code signale la création.
+- **Plusieurs PR créées par une même commande** : seule la première est comptée. Si l'une d'elles existait déjà (message « already exists »), la PR créée est comptée quand son URL est la seule autre à occuper une ligne entière, ou quand Claude Code la signale ; sinon, aucune ne l'est.
 
 **Lecture des commandes**
 
-Token Ledger analyse le texte des commandes de façon approchée. Les cas suivants sont **manqués**, mais seulement si Claude Code ne fournit pas son propre signal de création de PR (`gitOperation`) :
+Token Ledger analyse le texte des commandes de façon approchée. Une création de PR est **manquée** quand elle est :
 
-- `gh pr create` après un heredoc dont le mot de fin contient un tiret ou s'écrit `<<\EOF` ;
-- après un texte Bash `$'…'` qui contient une apostrophe échappée ;
-- dans `bash -c "…"`, ou entre accents graves à l'intérieur de guillemets ;
-- après un commentaire PowerShell `<# … #>` qui contient une apostrophe ;
-- quand la commande ne commence pas exactement par le motif :
-  - `env -u NOM gh pr create` (`env` suivi d'une option) ;
-  - `sudo -E gh pr create` (`sudo` suivi d'une option) ;
-  - `$url=gh pr create` en PowerShell, sans espace autour de `=` ;
-  - `$env:NOM = gh pr create` en PowerShell ;
-  - `gh -R org/depot pr create` (option placée avant `pr create`).
+- lancée par un programme que le mod ne suit pas : `xargs gh pr create`, `ssh serveur "gh pr create"`, `wsl gh pr create` ;
+- écrite dans une variable exécutée ensuite (`CMD="gh pr create"; $CMD`).
 
-Pour ces cinq dernières formes, une regex convient : voir « Configurer les motifs d'activité ».
+Une regex dans `pr_create.commands` couvre `xargs` et `wsl` : voir « Configurer les motifs d'activité ».
 
-Deux cas ne dépendent pas de ce signal, toujours en PowerShell :
-
-- `gh pr create` écrit dans un commentaire `<# … #>` peut être compté comme une PR « probable » ;
-- le sujet d'un commit est mal lu si la commande contient une here-string qui n'est pas ce sujet (corps du message, texte écrit dans un fichier) : une correction peut être manquée ou mal titrée.
+Le sujet d'un commit n'est pas lu quand le message vient d'un fichier écrit par une autre commande, ou de l'éditeur. La correction est alors comptée seulement si elle suit une revue ou un test en échec.
 
 **Coûts**
 

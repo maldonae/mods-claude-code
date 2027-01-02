@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 
-import { isReviewAgent } from './activity.mts'
+import { isIgnoredPr, isReviewAgent } from './activity.mts'
 import type { ActivityConfig } from './config.mts'
 import { syncPricing, tx, upsertProject, type DB } from './db.mts'
 import { readGitCommits } from './git.mts'
@@ -153,6 +153,13 @@ function prunePrs(db: DB, projectId: number, read: ReadonlySet<string>, announce
   }
 }
 
+// PR que l'utilisateur ignore (pr_create.ignore_urls) : retirées même si leur transcript a disparu.
+function dropIgnoredPrs(db: DB, cfg: ActivityConfig): void {
+  if (cfg.prIgnore.size === 0) return
+  const prs = db.prepare('SELECT project_id, ref, url FROM pull_requests WHERE url IS NOT NULL').all() as { project_id: number; ref: string; url: string }[]
+  for (const pr of prs) if (isIgnoredPr(cfg, pr.url)) deletePr(db, pr.project_id, pr.ref)
+}
+
 function store(db: DB, s: ParsedSession): number {
   const projectId = parentProjectId(db, s.parentSessionId) ?? upsertProject(db, projectPathOf(s))
   const duration = s.startedAt && s.endedAt ? Math.round((Date.parse(s.endedAt) - Date.parse(s.startedAt)) / 1000) : null
@@ -262,6 +269,7 @@ export async function ingestFiles(db: DB, files: readonly string[], pricing: Pri
   const projects = new Set<number>()
   const read = new Set<string>()
   const announced = new Set<string>() // « projet ref » des PR annoncées par les sessions relues
+  tx(db, () => dropIgnoredPrs(db, cfg)) // avant la lecture : une vraie PR de même numéro peut alors reprendre sa place
   const known = db.prepare('SELECT file_size, file_mtime_ms, project_id, parent_session_id FROM sessions WHERE file_path = ?')
   for (const file of files) {
     report.files++

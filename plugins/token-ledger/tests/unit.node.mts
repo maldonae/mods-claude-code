@@ -433,10 +433,11 @@ describe('détecteurs d’activité', () => {
     const quoted = 'abc1234 fix: handle pull request already exists\nhttps://github.com/a/b/pull/14'
     assert.equal(prCreateOutcome(cfg, false, quoted, null).pr?.number, 14)
     assert.equal(prCreateOutcome(cfg, false, quoted, op(14)).pr?.number, 14)
-    // Après « already exists », aucune URL ne compte, même celle d'une autre PR, sauf si Claude Code confirme la création.
+    // Après « already exists », rien ne compte si la commande ne lance qu'une création ; sinon, voir detection.node.mts.
     const two = `${exists}https://github.com/a/b/pull/15\n`
     for (const o of [null, { pr: { number: 15, url: 'https://github.com/a/b/pull/15' } }, { pr: { number: 15, action: 'merged' } }]) assert.deepEqual(prCreateOutcome(cfg, false, two, o), { ok: false, pr: null })
-    assert.equal(prCreateOutcome(cfg, false, two, op(15)).pr?.number, 15)
+    assert.equal(prCreateOutcome(cfg, false, two, op(15)).ok, false)
+    assert.equal(prCreateOutcome(cfg, false, two, op(15), 2).pr?.number, 15)
     assert.equal(prCreateOutcome(cfg, true, two, op(15)).ok, false)
     assert.equal(prCreateOutcome(cfg, false, 'Another open merge request already exists for this source branch: !5\nhttps://gitlab.com/g/p/-/merge_requests/5', null).ok, false)
     assert.equal(prCreateOutcome(cfg, false, "fatal: a branch named 'x' already exists\nhttps://github.com/a/b/pull/13", null).pr?.number, 13)
@@ -477,9 +478,10 @@ describe('détecteurs d’activité', () => {
   test('heredoc : premier fermé, indenté ou non, sinon -m', () => {
     assert.equal(commitSubject('git commit -F - <<-"FIN"\n\n  feat: a\n\tFIN'), 'feat: a')
     assert.equal(commitSubject("echo $((1<<2)) && git commit -F - <<'EOF'\r\nfix: b\r\nEOF\r\n"), 'fix: b')
-    assert.equal(commitSubject('cat <<EOF\nEOFX n’est pas la fin\nEOF'), 'EOFX n’est pas la fin')
+    assert.equal(commitSubject('git commit -F - <<EOF\nEOFX n’est pas la fin\nEOF'), 'EOFX n’est pas la fin')
     assert.equal(commitSubject('git commit -m "fix: c" # <<EOF\njamais fermé'), 'fix: c')
-    assert.equal(commitSubject('cat <<A\nun\nA\ncat <<B\ndeux\nB'), 'un')
+    assert.equal(commitSubject('git commit -F - <<A\nun\nA\ncat <<B\ndeux\nB'), 'un')
+    assert.equal(commitSubject('cat <<A\nun\nA'), null) // aucun commit
   })
   test('PowerShell : sujet lu dans une here-string ou après -m', () => {
     assert.equal(commitSubject("git commit -m @'\r\nfix: a\r\n\r\ncorps\r\n'@\r\ngit log --oneline -1", 'powershell'), 'fix: a')
