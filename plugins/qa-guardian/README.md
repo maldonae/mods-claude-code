@@ -36,6 +36,7 @@ Le résultat s'affiche dans une bande au-dessus du prompt : **vert** si tout est
 - Un commit dont la commande n'est pas analysable (guillemet non fermé, `cd -`, option git inconnue) est bloqué aussi.
 - `--git-dir` et `--work-tree` sont suivis : c'est le dépôt visé par la commande qui est vérifié. Les variables `GIT_DIR` et `GIT_WORK_TREE` ne le sont pas.
 - Si une même ligne contient plusieurs commits, un seul est vérifié.
+- Un commit seulement cité dans un texte donné à `sed`, `grep`, `rg`, `echo` ou `printf` (Bash) n'est pas pris pour un commit, sauf si la ligne peut l'exécuter (`echo … | sh`, `./script`).
 - Seuls les commits lancés par Claude (outils Bash et PowerShell) sont vérifiés, pas ceux tapés dans votre terminal.
 
 ## Installation
