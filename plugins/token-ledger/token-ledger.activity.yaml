@@ -18,7 +18,9 @@ pr_create:
   # --help, --dry-run et --web ignorés.
   commands:
     - gh pr create
+    - gh pr new
     - glab mr create
+    - glab mr new
     - hub pull-request
   # Sans URL de PR dans la sortie, ces marqueurs signalent un échec.
   # Après un message « already exists » de gh, GitHub ou glab, une PR n'est comptée que si la commande en créait plusieurs.

@@ -154,10 +154,13 @@ function prunePrs(db: DB, projectId: number, read: ReadonlySet<string>, announce
 }
 
 // PR que l'utilisateur ignore (pr_create.ignore_urls) : retirées même si leur transcript a disparu.
-function dropIgnoredPrs(db: DB, cfg: ActivityConfig): void {
-  if (cfg.prIgnore.size === 0) return
+// Renvoie les projets touchés : le coût des autres PR de la même branche est à recalculer.
+function dropIgnoredPrs(db: DB, cfg: ActivityConfig): number[] {
+  if (cfg.prIgnore.size === 0) return []
   const prs = db.prepare('SELECT project_id, ref, url FROM pull_requests WHERE url IS NOT NULL').all() as { project_id: number; ref: string; url: string }[]
-  for (const pr of prs) if (isIgnoredPr(cfg, pr.url)) deletePr(db, pr.project_id, pr.ref)
+  const ignored = prs.filter(pr => isIgnoredPr(cfg, pr.url))
+  for (const pr of ignored) deletePr(db, pr.project_id, pr.ref)
+  return ignored.map(pr => pr.project_id)
 }
 
 function store(db: DB, s: ParsedSession): number {
@@ -269,7 +272,7 @@ export async function ingestFiles(db: DB, files: readonly string[], pricing: Pri
   const projects = new Set<number>()
   const read = new Set<string>()
   const announced = new Set<string>() // « projet ref » des PR annoncées par les sessions relues
-  tx(db, () => dropIgnoredPrs(db, cfg)) // avant la lecture : une vraie PR de même numéro peut alors reprendre sa place
+  for (const id of tx(db, () => dropIgnoredPrs(db, cfg))) projects.add(id) // avant la lecture : une vraie PR de même numéro peut alors reprendre sa place
   const known = db.prepare('SELECT file_size, file_mtime_ms, project_id, parent_session_id FROM sessions WHERE file_path = ?')
   for (const file of files) {
     report.files++

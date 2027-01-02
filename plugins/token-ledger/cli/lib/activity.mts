@@ -2,7 +2,7 @@
 // et ne gardent que des métadonnées (numéro, URL, titre tronqué).
 import type { ActivityConfig, Pattern } from './config.mts'
 import { cleanRef, cleanTitle } from './sanitize.mts'
-import { simpleCommands, type Shell } from './shell.mts'
+import { countRuns, shellTokens, type Shell } from './shell.mts'
 
 export type PrInfo = { number: number | null; url: string | null; action: string | null }
 
@@ -17,20 +17,20 @@ function createsNothing(command: string): boolean {
   return words.some(w => w === '--help' || w === '--dry-run' || w === '--web' || (short && (w === '-h' || w === '-w')))
 }
 
-// « gh -R org/depot pr create » → « gh pr create » : le dépôt visé ne change pas ce que fait la commande.
-function withoutRepo(command: string): string {
+// « /usr/bin/gh -R org/depot pr create » → « gh pr create » : le chemin du programme et le dépôt visé ne changent
+// pas ce que fait la commande.
+function canonical(command: string): string {
   const words = command.split(' ')
-  if (words[0] !== 'gh' && words[0] !== 'glab') return command
-  const kept: string[] = []
-  for (let i = 0; i < words.length; i++) {
+  const tool = /^(?:.*[\\/])?(gh|glab)(?:\.exe)?$/i.exec(words[0] ?? '')?.[1]
+  if (!tool) return command
+  const kept = [tool.toLowerCase()]
+  for (let i = 1; i < words.length; i++) {
     const w = words[i] ?? ''
     if (w === '-R' || w === '--repo') i++
-    else if (!w.startsWith('--repo=')) kept.push(w)
+    else if (!w.startsWith('--repo=') && !w.startsWith('-R')) kept.push(w)
   }
   return kept.join(' ')
 }
-
-const isLoop = (c: string): boolean => /^(?:for|foreach|foreach-object|%)(?:\s|$)/i.test(c)
 
 // Combien de PR la commande peut-elle créer ? Un motif doit être en début de commande ; une regex s'applique
 // à la commande entière, sans le contenu des guillemets. Dans une boucle, le nombre n'est pas connu : Infinity.
@@ -38,9 +38,10 @@ export function prCreateCount(cfg: ActivityConfig, command: string, shell: Shell
   const mayCreate = /\b(?:gh|glab)\b/i.test(command) || cfg.prCreate.some(isRegex) || anyMatch(cfg.prCreate, command.replace(/\s+/g, ' '))
   if (!mayCreate) return 0 // cas courant : rien à découper
   const starts = (p: Pattern, c: string): boolean => (isRegex(p) ? p.test(c) : `${c.toLowerCase()} `.startsWith(`${p.source.trim().toLowerCase()} `))
-  const commands = simpleCommands(command, shell)
-  const count = commands.filter(c => cfg.prCreate.some(p => starts(p, c) || starts(p, withoutRepo(c))) && !createsNothing(c)).length
-  return count > 0 && commands.some(isLoop) ? Infinity : count
+  return countRuns(shellTokens(command, shell), shell, c => {
+    const same = canonical(c)
+    return cfg.prCreate.some(p => starts(p, c) || starts(p, same)) && !createsNothing(same)
+  })
 }
 export const isPrCreate = (cfg: ActivityConfig, command: string, shell: Shell = 'bash'): boolean => prCreateCount(cfg, command, shell) > 0
 export const isReviewComment = (cfg: ActivityConfig, command: string): boolean => anyMatch(cfg.reviewComments, command)
@@ -125,9 +126,30 @@ const MAX_COMMITS = 20 // nombre de « git commit » examinés dans une même co
 
 type MessageOption = { isFile: boolean; value: string; line: number }
 
+const OPTION = /(?:-[a-zA-Z]*([mF])|--(message|file))(?:=|\s+|(?=["'@$(-]))/y
+
+// Position de l'option de message dans la suite d'un « git commit », hors guillemets ; null si une autre commande
+// commence avant elle.
+function findOption(rest: string, shell: Shell): { end: number; isFile: boolean } | null {
+  const escape = shell === 'bash' ? '\\' : '`'
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest[i] ?? ''
+    if (c === escape) i++
+    else if (c === '"' || c === "'") {
+      for (i++; i < rest.length && rest[i] !== c; i++) if (c === '"' && rest[i] === escape) i++
+    } else if (/[;|\n)]/.test(c) || (c === '&' && rest[i - 1] !== '>')) return null
+    else if (c === ' ' || c === '\t' || rest[i - 1] === '\n') {
+      OPTION.lastIndex = c === ' ' || c === '\t' ? i + 1 : i
+      const m = OPTION.exec(rest)
+      if (m) return { end: OPTION.lastIndex, isFile: m[1] === 'F' || m[2] === 'file' }
+    }
+  }
+  return null
+}
+
 // Première option de message (-m, -am, --message, -F, --file) d'un « git commit », avec le texte qui la suit.
 // Un commit cité dans un heredoc ou une here-string n'est pas lancé : il est ignoré.
-function messageOption(command: string, blocks: readonly TextBlock[]): MessageOption | null {
+function messageOption(command: string, blocks: readonly TextBlock[], shell: Shell): MessageOption | null {
   let seen = 0
   let line = 0
   let counted = 0 // position jusqu'à laquelle les lignes sont comptées
@@ -139,44 +161,50 @@ function messageOption(command: string, blocks: readonly TextBlock[]): MessageOp
     const block = blocks[next]
     if (block && block.open < line && line < block.close) continue
     if (++seen > MAX_COMMITS) return null
-    const rest = command.slice(from)
-    const option = /\s(?:-[a-zA-Z]*([mF])|--(message|file))(?:=|\s+|(?=["'@$-]))/.exec(rest)
-    // Une autre commande commence avant l'option (hors fin de ligne échappée) : elle n'est pas à ce commit.
-    if (!option || /[;&|]|(?<![\\`])\r?\n/.test(rest.slice(0, option.index))) continue
-    const at = from + option.index + option[0].length
-    return { isFile: option[1] === 'F' || option[2] === 'file', value: command.slice(at), line: command.slice(0, at).split('\n').length - 1 }
+    const option = findOption(command.slice(from), shell)
+    if (!option) continue
+    const at = from + option.end
+    return { isFile: option.isFile, value: command.slice(at), line: command.slice(0, at).split('\n').length - 1 }
   }
   return null
 }
 
 const firstLine = (s: string): string | null => s.split(/\\n|\n/)[0]?.trim() || null
 
-// Sujet du bloc écrit dans ce fichier ou cette variable, sinon celui du seul bloc de la commande.
-function blockFor(lines: readonly string[], blocks: readonly TextBlock[], name: string): string | null {
-  const named = blocks.findLast(b => lines[b.open]?.includes(name) || lines[b.close]?.includes(name))
-  return (named ?? (blocks.length === 1 ? blocks[0] : undefined))?.subject ?? null
+// Mots d'une lecture de fichier qui ne sont pas le nom du fichier.
+const READERS = new Set(['cat', 'type', 'gc', 'get-content', 'raw', 'path', 'encoding', 'utf8', 'trim', 'out-string', 'join'])
+const namesIn = (s: string): string[] => s.split(/[^\p{L}\p{N}_.-]+/u).map(w => w.toLowerCase().replace(/^-+|^\.+|\.+$/g, '')).filter(w => w !== '')
+
+// Sujet du dernier bloc écrit, avant le commit, dans un de ces fichiers ou variables. Nom entier : « msg » n'est pas « msg-long.txt ».
+function blockFor(lines: readonly string[], blocks: readonly TextBlock[], line: number, names: readonly string[]): string | null {
+  const wanted = new Set(names.filter(n => !READERS.has(n)))
+  if (wanted.size === 0) return null
+  return blocks.findLast(b => b.close <= line && namesIn(`${lines[b.open] ?? ''} ${lines[b.close] ?? ''}`).some(n => wanted.has(n)))?.subject ?? null
 }
 
 // Sujet d'un commit à partir de la commande : premier -m, ou heredoc / here-string donné comme message (-m, -F).
 export function commitSubject(command: string, shell: Shell = 'bash'): string | null {
-  const lines = command.split('\n')
+  const source = command.replaceAll('\r\n', '\n')
+  const lines = source.split('\n')
   const blocks = shell === 'powershell' ? hereStrings(lines) : heredocs(lines)
-  const option = messageOption(command, blocks)
+  const option = messageOption(source, blocks, shell)
   if (!option) return null
   const { value, line } = option
-  const word = /^["']?([^\s"';|&)]+)/.exec(value)?.[1] ?? ''
   if (option.isFile) {
-    // « -F - » : le bloc est sur la ligne du commit, qu'il l'ouvre (<<) ou la précède ('@ | git commit).
-    const piped = word === '-' ? blocks.find(b => b.open === line || b.close === line) : undefined
-    return piped ? piped.subject : blockFor(lines, blocks, word === '-' ? 'git' : (word.split(/[\\/]/).at(-1) ?? word))
+    const word = /^(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"';|&)]+))/.exec(value)
+    const file = word?.[1] ?? word?.[2] ?? word?.[3] ?? ''
+    if (file !== '-') return blockFor(lines, blocks, line, namesIn(file.split(/[\\/]/).at(-1) ?? ''))
+    // « -F - » : le bloc est sur la ligne du commit, qu'il l'ouvre (<<) ou la précède ('@ | git commit) ; sinon le seul bloc.
+    const piped = blocks.find(b => b.open === line || b.close === line) ?? (blocks.length === 1 ? blocks[0] : undefined)
+    return piped?.subject ?? null
   }
-  const opensBlock = shell === 'powershell' ? /^\(?\s*@['"][ \t]*\r?\n/ : /^"?\$\(\s*cat\s*<</
+  const opensBlock = shell === 'powershell' ? /^\(?\s*@['"][ \t]*\n/ : /^"?\$\(\s*cat\s*<</
   if (opensBlock.test(value)) return blocks.find(b => b.open >= line)?.subject ?? null
   const ansi = /^\$'((?:[^'\\]|\\.)*)'/.exec(value)
   if (ansi) return firstLine((ansi[1] ?? '').replace(/\\(['"\\])/g, '$1'))
-  const variable = /^"?\$\{?(\w+)\}?"?(?:\s|$|[;&|])/.exec(value)?.[1]
-  const fromVariable = variable ? blocks.findLast(b => b.open < line && new RegExp(`(?:^|[\\s$])${variable}\\s*=`).test(lines[b.open] ?? ''))?.subject : null
-  if (fromVariable) return fromVariable
+  // Message calculé : variable, $(cat msg.txt), (Get-Content msg.txt). Sans bloc connu, il n'y a pas de sujet à lire.
+  const computed = /^(?:"?\$\{?(\w+)\}?(?:"|(?=\s|$|[;&|.]))|("?\$\(|"?`|\()([^)`\n]{0,300}))/.exec(value)
+  if (computed) return blockFor(lines, blocks, line, namesIn(computed[1] ?? computed[3] ?? ''))
   const text = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"']\S*))/.exec(value)
   return text ? firstLine(text[1] ?? text[2] ?? text[3] ?? '') : null
 }
@@ -223,23 +251,39 @@ export function commitFromGitOp(op: GitOp | null): { sha: string; branch: string
   return { sha: c.sha.toLowerCase(), branch: typeof c.branch === 'string' ? cleanRef(c.branch) : null }
 }
 
-// Message « already exists » de gh (« a pull request for branch … already exists »), de GitHub (« A pull request
-// already exists for … ») ou de glab, n'importe où dans la ligne : un texte peut le précéder (« gh : » de PowerShell).
+// Message d'erreur « already exists » de gh (« a pull request for branch "x" into branch "main" already exists »), de GitHub
+// (« GraphQL: A pull request already exists for … ») ou de glab. Un texte peut le précéder (« gh : » de PowerShell), mais
+// un titre de commit qui cite seulement la phrase n'en est pas un.
 function saysPrExists(raw: string): boolean {
   const line = raw.toLowerCase()
-  const at = line.indexOf('a pull request for branch')
-  return (at >= 0 && line.includes('already exists', at)) || line.includes('a pull request already exists for') || line.includes('another open merge request already exists')
+  const hasInOrder = (...parts: string[]): boolean => {
+    let at = 0
+    for (const p of parts) {
+      const found = line.indexOf(p, at)
+      if (found < 0) return false
+      at = found + p.length
+    }
+    return true
+  }
+  return (
+    hasInOrder('a pull request for branch', 'into branch', 'already exists') ||
+    hasInOrder('graphql:', 'a pull request already exists for') ||
+    hasInOrder('pull request create failed', 'a pull request already exists for') ||
+    hasInOrder('another open merge request already exists')
+  )
 }
 
 const ONLY_URL = new RegExp(`^${PR_URL.source}$`)
+// Lignes que PowerShell 5.1 ajoute après un message d'erreur, avant la suite de la sortie.
+const PS_ERROR_LINE = /^(?:\+|at .*:\d+|au caract)/i
 
-// Lecture d'une sortie qui contient au moins un message « already exists » : nombre de messages, numéros des PR
-// existantes (URL seule sur la ligne après le message de gh ou de glab) et URL qui sont seules sur leur ligne ailleurs.
-function readExisting(text: string): { messages: number; existing: Set<number>; others: Map<string, PrInfo> } {
+// Lecture d'une sortie : nombre de messages « already exists », numéros des PR existantes (première URL seule sur sa
+// ligne après le message de gh ou de glab) et URL qui sont seules sur leur ligne ailleurs.
+function readOutput(text: string): { messages: number; existing: Set<number>; others: Map<string, PrInfo> } {
   const existing = new Set<number>()
   const others = new Map<string, PrInfo>()
   let messages = 0
-  let isNext = false // la ligne précédente annonce une URL de PR existante
+  let isNext = false // un message vient d'annoncer l'URL d'une PR existante
   for (const raw of text.split('\n')) {
     const line = raw.trim()
     if (saysPrExists(line)) {
@@ -250,35 +294,44 @@ function readExisting(text: string): { messages: number; existing: Set<number>; 
     const pr = line.length <= 500 && ONLY_URL.test(line) ? prFromText(line) : null
     if (pr?.number != null && isNext) existing.add(pr.number)
     else if (pr) others.set(line.toLowerCase(), pr)
-    if (line !== '') isNext = false
+    if (line !== '' && !PS_ERROR_LINE.test(line)) isNext = false
   }
   return { messages, existing, others }
 }
 
+// PR que l'utilisateur a demandé d'ignorer (pr_create.ignore_urls) : même URL, à la casse près.
+export const isIgnoredPr = (cfg: ActivityConfig, url: string | null): boolean => url !== null && cfg.prIgnore.has(url.toLowerCase())
+
+const prsIn = (text: string): PrInfo[] => [...text.matchAll(new RegExp(PR_URL.source, 'g'))].map(m => ({ number: Number(m[1]), url: cleanRef(m[0]), action: null }))
+
 // Une création de PR a-t-elle réussi ? Erreur d'outil = échec. Une opération git « created » ou une URL prouve le
-// succès ; à défaut, les marqueurs d'échec tranchent (pr : null, sans preuve).
+// succès ; à défaut, les marqueurs d'échec tranchent (pr : null, sans preuve). Une PR ignorée ne compte jamais.
 // Après un message « already exists », il faut qu'une autre création ait pu réussir (creates : voir prCreateCount) ;
 // la PR créée est celle du signal si elle n'existait pas, sinon la seule autre URL qui est seule sur sa ligne.
 export function prCreateOutcome(cfg: ActivityConfig, isError: boolean, text: string, op: GitOp | null, creates = 1): { ok: boolean; pr: PrInfo | null } {
   const failed = { ok: false, pr: null }
   if (isError) return failed
-  const fromOp = prFromGitOp(op)
-  const { messages, existing, others } = readExisting(text)
+  const { messages, existing, others } = readOutput(text)
+  const isIgnored = (p: PrInfo): boolean => isIgnoredPr(cfg, p.url)
+  const found = prsIn(text)
+  let fromOp = prFromGitOp(op)
+  // Signal sans URL : elle est dans la sortie.
+  if (fromOp && fromOp.url === null && fromOp.number !== null) fromOp = { ...fromOp, url: found.find(p => p.number === fromOp?.number)?.url ?? null }
+  if (fromOp && isIgnored(fromOp)) fromOp = null
   if (messages > 0) {
     if (creates <= messages) return failed
     if (fromOp?.action === 'created' && fromOp.number !== null && !existing.has(fromOp.number)) return { ok: true, pr: fromOp }
-    const fresh = [...others.values()].filter(p => p.number !== null && !existing.has(p.number))
+    const fresh = [...others.values()].filter(p => p.number !== null && !existing.has(p.number) && !isIgnored(p))
     return fresh.length === 1 ? { ok: true, pr: fresh[0] ?? null } : failed
   }
   if (fromOp?.action === 'created' || (fromOp && fromOp.action === null)) return { ok: true, pr: fromOp }
-  const fromText = prFromText(text)
+  // Une PR ignorée dont l'URL est seule sur sa ligne est celle que la commande vient de créer ; dans une phrase, elle est citée.
+  if (creates === 1 && [...others.values()].some(isIgnored) && ![...others.values()].some(p => !isIgnored(p))) return failed
+  const fromText = found.find(p => !isIgnored(p))
   if (fromText) return { ok: true, pr: fromText }
-  if (anyMatch(cfg.prFailureMarkers, text)) return failed
+  if (found.length > 0 || anyMatch(cfg.prFailureMarkers, text)) return failed
   return { ok: true, pr: null }
 }
-
-// PR que l'utilisateur a demandé d'ignorer (pr_create.ignore_urls) : même URL, à la casse près.
-export const isIgnoredPr = (cfg: ActivityConfig, url: string | null): boolean => url !== null && cfg.prIgnore.has(url.toLowerCase())
 
 export function prTitle(command: string): string | null {
   return cleanTitle(optionValue(command, ['--title', '-t']))

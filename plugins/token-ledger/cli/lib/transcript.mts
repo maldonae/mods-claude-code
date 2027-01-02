@@ -12,7 +12,6 @@ import {
   gitOperation,
   isFixSubject,
   isGitCommit,
-  isIgnoredPr,
   isReviewAgent,
   isReviewComment,
   isReviewSkill,
@@ -406,7 +405,7 @@ export async function parseTranscript(filePath: string, pricing: Pricing, cfg: A
         // Le signal « created » de Claude Code ne suffit pas : il l'envoie aussi pour une recherche qui cite « gh pr create ».
         if (p.kind === 'pr') {
           const outcome = prCreateOutcome(cfg, isError, text, op, p.creates)
-          if (!outcome.ok || isIgnoredPr(cfg, outcome.pr?.url ?? null)) continue // création échouée ou PR ignorée : pas comptée
+          if (!outcome.ok) continue // création échouée ou PR ignorée : pas comptée
           const pr: PrInfo | null = outcome.pr
           const ref = pr?.number != null ? `pr:#${pr.number}` : pr?.url ? `pr:${pr.url}` : `pr:${out.sessionId}:${toolId}`
           addEvent({ type: 'pr', timestamp: p.ts ?? ts, ref, title: p.title ?? (pr?.number != null ? `#${pr.number}` : null), confidence: pr ? 'certain' : 'probable', reqSeq: p.seq, branch: p.branch, prNumber: pr?.number ?? null, prUrl: pr?.url ?? null, commitSha: null })

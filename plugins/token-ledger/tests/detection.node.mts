@@ -52,6 +52,13 @@ describe('#42 : la commande crée une PR, quelle que soit sa forme', () => {
     'URL="`gh pr create --fill`"',
     'URL=`gh pr create --fill`',
     'echo "PR : `gh pr create -t "a b"`" && ls',
+    'bash -euo pipefail -c "gh pr create --fill"',
+    'gh -Rorg/depot pr create --fill',
+    'gh.exe pr create --fill',
+    '/usr/bin/gh pr create --fill',
+    '"/c/Program Files/GitHub CLI/gh.exe" pr create --fill',
+    'gh pr new --fill',
+    "bash <<'EOF'\ncd x\ngh pr create --fill\nEOF",
   ]
   const powershell = [
     '$url=gh pr create --fill',
@@ -61,6 +68,10 @@ describe('#42 : la commande crée une PR, quelle que soit sa forme', () => {
     'pwsh -NoProfile -Command "gh pr create --fill"',
     "bash -c 'gh pr create --fill'",
     "<# l'essai #> gh pr create --fill",
+    'pwsh -NoProfile -ExecutionPolicy Bypass -Command "gh pr create --fill"',
+    '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr create --fill',
+    'Invoke-Expression "gh pr create --fill"',
+    '[string]$u = gh pr create --fill',
   ]
   for (const c of bash) test(`Bash : ${c}`, () => assert.ok(isPrCreate(cfg, c)))
   for (const c of powershell) test(`PowerShell : ${c}`, () => assert.ok(isPrCreate(cfg, c, 'powershell')))
@@ -73,6 +84,9 @@ describe('#42 : la commande crée une PR, quelle que soit sa forme', () => {
     'bash -c "echo gh pr create"',
     'bash -c "gh pr create --help"',
     'bash script.sh "gh pr create"',
+    'bash -x script.sh "gh pr create"',
+    'cat "/c/outils/gh" pr create',
+    "bash script.sh <<'EOF'\ngh pr create\nEOF",
     'git commit -m "docs: \\`gh pr create\\`"',
     "cat > b.md <<'PR-BODY'\ngh pr create\nPR-BODY",
     'cat > b.md <<\\EOF\ngh pr create\nEOF',
@@ -89,6 +103,19 @@ describe('#42 : la commande crée une PR, quelle que soit sa forme', () => {
     assert.equal(count('gh pr create -H a; gh pr create -H b'), 2)
     assert.equal(count('for b in a b; do gh pr create -H $b; done'), Infinity)
     assert.equal(count('foreach ($b in 1,2) { gh pr create -H $b }', 'powershell'), Infinity)
+    assert.equal(count('1,2 | % { gh pr create -H $_ }', 'powershell'), Infinity)
+    assert.equal(count('while read b; do gh pr create -H $b; done < l.txt'), Infinity)
+    assert.equal(count('bash -c "for b in a b; do gh pr create -H $b; done"', 'powershell'), Infinity)
+  })
+  test('nombre de créations : boucle sans rapport, branches exclusives', () => {
+    const count = (c: string, shell?: 'powershell'): number => prCreateCount(cfg, c, shell)
+    assert.equal(count('for f in a b; do cat $f; done; gh pr create --fill'), 1)
+    assert.equal(count('for f in {a,b}; do cat $f; done; gh pr create --fill'), 1)
+    assert.equal(count('foreach ($f in 1,2) { cat $f }; gh pr create --fill', 'powershell'), 1)
+    assert.equal(count('if x; then gh pr create -t a; else gh pr create -t b; fi'), 1)
+    assert.equal(count('if x; then gh pr create -t a; elif y; then gh pr create -t b; else ls; fi; gh pr create -t c'), 2)
+    assert.equal(count('if ($x) { gh pr create -t a } elseif ($y) { gh pr create -t b } else { gh pr create -t c }', 'powershell'), 1)
+    assert.equal(count('if ($x) { gh pr create -t a }; if ($y) { gh pr create -t b }', 'powershell'), 2)
   })
 })
 
@@ -126,6 +153,25 @@ describe('#41 : PR ignorée durablement', () => {
     } finally {
       db.close()
     }
+  })
+  test('les autres PR de la branche ne gardent pas son coût', async () => {
+    const gone = transcript('branche', [['gh pr create -H a', url(3)], ['gh pr create -H b', url(4)]])
+    const db = openDb(':memory:')
+    try {
+      const first = await ingestFiles(db, [gone], prices, cfg)
+      const again = await ingestFiles(db, [], prices, ignoring(url(3)))
+      assert.deepEqual([...again.projects], [...first.projects])
+    } finally {
+      db.close()
+    }
+  })
+  test('signal sans URL : reconnue par l’URL de la sortie', async () => {
+    const step: Step = ['gh pr create --fill', url(3), { pr: { number: 3, action: 'created' } }]
+    assert.deepEqual([await prsOf([step], ignoring(url(3))), await prsOf([step])], [[], [3]])
+  })
+  test('citée avant une nouvelle PR : la nouvelle est comptée', async () => {
+    const output = `Suite de ${url(3)}\n${url(15)}`
+    for (const op of [undefined, created(3), created(15)]) assert.deepEqual(await prsOf([['git log -1 --format=%b; gh pr create --fill', output, op]], ignoring(url(3))), [15])
   })
   test('retirée même si le transcript de sa session a disparu', async () => {
     const gone = transcript('disparue', [['gh pr create -H a', url(3)], ['gh pr merge 3', 'ok', { pr: { number: 3, action: 'merged' } }]])
@@ -168,6 +214,15 @@ describe('#43 : sortie qui contient « already exists »', () => {
     ['B : deux créations, signal sur l’existante, l’autre créée', [two, `${exists}\n${url(12)}\n${url(15)}`, created(12)], [15]],
     ['corps de la PR existante : URL seule sur sa ligne', ['gh pr create --fill || gh pr view 12', `${exists}\n${url(12)}\n${url(9)}`], []],
   ]
+  const psError = 'At line:1 char:1\n+ gh pr create -H a 2>&1\n+ ~~~~\n    + CategoryInfo          : NotSpecified: (:) [], RemoteException\n    + FullyQualifiedErrorId : NativeCommandError'
+  cases.push(
+    ['PowerShell 5.1 : existante, puis échec', [two, `gh : ${exists}\n${psError}\n${url(12)}\nNo commits between main and b`], []],
+    ['PowerShell 5.1 : existante, puis créée', [two, `gh : ${exists}\n${psError}\n${url(12)}\n${url(15)}`], [15]],
+    ['boucle while', ['while read b; do gh pr create -H $b; done < l.txt', `${exists}\n${url(12)}\n${url(15)}`, created(15)], [15]],
+    ['titre de commit qui cite la phrase', ['git log --oneline -1 && gh pr create --fill', `abc1234 fix: a pull request already exists for x\n${url(15)}`, created(15)], [15]],
+    ['boucle sans rapport', ['for f in a b; do cat $f; done; gh pr create --fill || gh pr view 12 --json url -q .url', `${graphql}\n${url(12)}`], []],
+    ['branches exclusives', ['if x; then gh pr create -t a; else gh pr create -t b; fi || gh pr view 12', `${graphql}\n${url(12)}`], []],
+  )
   for (const [name, step, expected] of cases) test(name, async () => assert.deepEqual(await prsOf([step]), expected))
   test('sans compte fourni, une seule création est supposée', () => {
     assert.deepEqual(prCreateOutcome(cfg, false, `${exists}\n${url(12)}\n${url(15)}`, null), { ok: false, pr: null })
@@ -184,6 +239,10 @@ describe('#44 : sujet du commit', () => {
     ['fichier du message parmi deux here-strings', "@'\nNotes\n'@ | Set-Content notes.md\n@'\nfix: crash\n'@ | Set-Content msg.txt\ngit commit -F msg.txt", 'fix: crash'],
     ['variable', "$notes = @'\nNotes\n'@\n$msg = @'\nfix: crash\n'@\ngit commit -m $msg", 'fix: crash'],
     ['entrée standard', "@'\nfix: crash\n'@ | git commit -F -", 'fix: crash'],
+    ['fichier relu', "@'\nfix: crash\n'@ | Set-Content msg.txt; git commit -m (Get-Content msg.txt -Raw)", 'fix: crash'],
+    ['variable entre parenthèses', "$msg = @'\nfix: crash\n'@\ngit commit -m ($msg)", 'fix: crash'],
+    ['méthode sur une variable', "$msg = @'\nfix: crash\n'@\ngit commit -m $msg.Trim()", 'fix: crash'],
+    ['commande sur plusieurs lignes, CRLF', 'git commit `\r\n  -m "fix: crash"', 'fix: crash'],
     ['sans message : pas de sujet inventé', "Set-Content notes.md @'\nfix: notes\n'@; git commit --amend --no-edit", null],
   ]
   const bash: Case[] = [
@@ -197,6 +256,15 @@ describe('#44 : sujet du commit', () => {
     ['apostrophe échappée', "git commit -m $'fix: don\\'t crash\\n\\ncorps'", "fix: don't crash"],
     ['options groupées', 'git commit -qam "fix: crash"', 'fix: crash'],
     ['--message=', 'git commit --message="fix: crash"', 'fix: crash'],
+    ['fichier relu', "cat > msg.txt <<'EOF'\nfix: crash\nEOF\ngit commit -m \"$(cat msg.txt)\"", 'fix: crash'],
+    ['expression inconnue : aucun sujet', "cat > n.md <<'EOF'\nNotes\nEOF\ngit commit -m \"$(date)\"", null],
+    ['variable suivie de texte', 'git commit -m "$TYPE: crash"', '$TYPE: crash'],
+    ['séparateur entre guillemets avant -m', 'git commit --author="A & B <a@b.c>" -m "fix: crash"', 'fix: crash'],
+    ['-m cité dans une autre option', "git commit --trailer \"A; -m B\" -m 'fix: crash'", 'fix: crash'],
+    ['commande sur plusieurs lignes, CRLF', 'git commit \\\r\n  -m "fix: crash"', 'fix: crash'],
+    ['nom de fichier entier', "cat > msg <<'A'\nfix: crash\nA\ncat > msg-long.txt <<'B'\nNotes\nB\ngit commit -F msg", 'fix: crash'],
+    ['fichier réécrit après le commit', "cat > m.txt <<'A'\nfix: crash\nA\ngit commit -F m.txt\ncat > m.txt <<'B'\ndocs: suite\nB\ngit commit -F m.txt", 'fix: crash'],
+    ['fichier inconnu : aucun sujet', "cat > n.md <<'EOF'\nNotes\nEOF\ngit commit -F msg.txt", null],
     ['commit cité dans un script écrit avant', "cat > t.mjs <<'EOF'\nlance('git commit -m x')\nEOF\ngit commit -m \"fix: crash\"", 'fix: crash'],
     ['commit seulement cité dans un script', "cat > t.mjs <<'EOF'\ngit commit -m x\nEOF", null],
     ['-m d’une autre commande', 'git commit --amend --no-edit && python -m build', null],
@@ -211,8 +279,8 @@ describe('#44 : sujet du commit', () => {
 })
 
 test('temps proportionnel à la longueur sur des commandes hostiles', () => {
-  const n = 200_000
-  const parts = ['bash -c "', "bash -c '", 'bash -c "bash -c \\"', 'eval "`', '"`', "$'\\'", '$x=', 'env -u ', 'sudo -u x ', 'gh -R x ', '<<A-B\n', '<<\\A\n', '<# ', 'git commit ', 'git commit -F - ', "-m @'\n", 'a pull request already exists for\n', `${url(1)}\n`, `${url(1)} `]
+  const n = 50_000
+  const parts = ['bash -c "', "bash -c '", 'bash -c "bash -c \\"', 'eval "`', '"`', "$'\\'", '$x=', 'env -u ', 'sudo -u x ', 'gh -R x ', '<<A-B\n', '<<\\A\n', '<# ', 'git commit ', 'git commit -F - ', "-m @'\n", 'GraphQL: a pull request already exists for\n', 'if x; then ', 'while x; do { ', 'bash <<A\n', '& "a/gh" ', 'git commit "', 'git commit \\"', `${url(1)}\n`, `${url(1)} `]
   const start = performance.now()
   for (const p of parts) {
     const s = p.repeat(Math.ceil(n / p.length))
@@ -220,8 +288,8 @@ test('temps proportionnel à la longueur sur des commandes hostiles', () => {
       prCreateCount(cfg, `gh pr create;${s}`, shell)
       commitSubject(`git commit ${s}`, shell)
     }
-    prCreateOutcome(cfg, false, `a pull request already exists for x\n${s}`, null, 2)
+    prCreateOutcome(cfg, false, `GraphQL: a pull request already exists for x\n${s}`, null, 2)
   }
   const ms = performance.now() - start
-  assert.ok(ms < 15_000, `${Math.round(ms)} ms`)
+  assert.ok(ms < 5_000, `${Math.round(ms)} ms`)
 })
