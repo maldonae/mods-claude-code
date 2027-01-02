@@ -1,4 +1,6 @@
 // Helpers purs, sans accès à `$`.
+import type { Phase } from '../types'
+
 import { findInjection, maskSecrets, stripInvisible } from './guard.ts'
 
 export const DEFAULT_THRESHOLD = 50
@@ -142,37 +144,65 @@ export const isOverThreshold = (percent: number | null, threshold: number): bool
 export const toLogLines = (text: string): string[] => text.split(/\r\n|\r|\n/).filter(line => line.trim() !== '')
 
 /**
+ * Suite d'un clic sur « Annuler ». Un clic arrivé après la fin (affichage périmé) laisse en place le
+ * résultat ou l'échec affiché, avec une explication.
+ */
+export const cancelEffect = (isCancelled: boolean, phase: Phase): { isReset: boolean; toast?: string } => {
+  if (isCancelled) return { isReset: true, toast: 'relay : fiche annulée' }
+  if (phase === 'confirm') return { isReset: true }
+  if (phase === 'idle') return { isReset: false }
+
+  return { isReset: false, toast: 'relay : trop tard pour annuler, la rédaction est terminée' }
+}
+
+/**
  * Lanceur gardé : `start` rend la main aussitôt, sans attendre `task`, pour qu'un `onPress` ne
  * retienne pas la chaîne `ui.press` (budget de 10 s) pendant une tâche longue.
  * Un seul lancement à la fois ; la garde est prise avant tout démarrage asynchrone et libérée à la
  * fin, en réussite comme en échec. Un échec de `onError` est lui-même absorbé : aucun rejet détaché.
+ * `cancel` libère la garde aussitôt : la tâche annulée doit consulter `signal` avant chaque effet,
+ * et son échec éventuel n'est plus signalé. `finish`, appelée par la tâche, libère la garde avant sa
+ * fin : le résultat est acquis, `cancel` ne l'annule plus.
  */
 export type Launcher = {
   /** Vrai si `task` est lancée ; faux (sans rien lancer) si un lancement est déjà en cours. */
-  start: (task: () => Promise<void>, onError: (err: unknown) => unknown) => boolean
+  start: (task: (signal: AbortSignal, finish: () => void) => Promise<void>, onError: (err: unknown) => unknown) => boolean
+  /** Annule le lancement en cours ; faux s'il n'y en a pas. */
+  cancel: () => boolean
   isBusy: () => boolean
 }
 
 export const createLauncher = (): Launcher => {
-  let busy = false
+  let current: AbortController | null = null
 
   return {
-    isBusy: () => busy,
+    isBusy: () => current !== null,
+    cancel: () => {
+      if (!current) return false
+      const stopped = current
+      current = null
+      stopped.abort()
+
+      return true
+    },
     start: (task, onError) => {
-      if (busy) return false
-      busy = true
+      if (current) return false
+      const mine = new AbortController()
+      current = mine
+      // Après une annulation ou `finish`, la garde appartient peut-être déjà au lancement suivant.
+      const finish = (): void => {
+        if (current === mine) current = null
+      }
       let running: Promise<void>
       try {
-        running = task()
+        running = task(mine.signal, finish)
       } catch (err) {
         running = Promise.reject(err)
       }
       running
-        .catch(onError)
+        .catch(err => (mine.signal.aborted ? undefined : onError(err)))
         .catch(() => undefined)
-        .finally(() => {
-          busy = false
-        })
+        .finally(finish)
 
       return true
     },

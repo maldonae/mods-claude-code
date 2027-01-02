@@ -7,6 +7,7 @@ import {
   SECTIONS,
   baseName,
   buildForkPrompt,
+  cancelEffect,
   createLauncher,
   extractResume,
   finalize,
@@ -111,6 +112,22 @@ const deferred = () => {
 }
 const flush = (): Promise<void> => new Promise(done => setImmediate(done))
 
+describe('relay/hooks/relay.ts : cancelEffect', () => {
+  test('fiche en cours annulée, ou confirmation refusée : retour au repos', () => {
+    assert.deepEqual(cancelEffect(true, 'writing'), { isReset: true, toast: 'relay : fiche annulée' })
+    assert.deepEqual(cancelEffect(false, 'confirm'), { isReset: true })
+    assert.deepEqual(cancelEffect(false, 'idle'), { isReset: false })
+  })
+
+  test('clic arrivé après la fin : résultat ou échec laissé en place, clic expliqué', () => {
+    for (const phase of ['writing', 'done', 'failed'] as const) {
+      const { isReset, toast } = cancelEffect(false, phase)
+      assert.equal(isReset, false, phase)
+      assert.match(toast ?? '', /trop tard/, phase)
+    }
+  })
+})
+
 describe('relay/hooks/relay.ts : createLauncher', () => {
   test('rend la main tout de suite, tâche en cours, et bloque un second lancement', async () => {
     const launcher = createLauncher()
@@ -176,6 +193,65 @@ describe('relay/hooks/relay.ts : createLauncher', () => {
     assert.equal(launcher.start(task, err => failures.push(err)), true)
     await flush()
     assert.deepEqual(failures, [boom])
+    assert.equal(launcher.isBusy(), false)
+  })
+
+  test('annulation : signal déclenché, garde libérée aussitôt, échec tardif ignoré', async () => {
+    const launcher = createLauncher()
+    const gate = deferred()
+    const failures: unknown[] = []
+    const signals: AbortSignal[] = []
+    const start = (task: () => Promise<void>): boolean =>
+      launcher.start(signal => {
+        signals.push(signal)
+
+        return task()
+      }, err => failures.push(err))
+
+    assert.equal(launcher.cancel(), false)
+    assert.equal(start(() => gate.promise.then(() => Promise.reject(new Error('trop tard')))), true)
+    assert.equal(launcher.cancel(), true)
+    assert.equal(launcher.cancel(), false)
+    assert.equal(signals[0]?.aborted, true)
+    assert.equal(launcher.isBusy(), false)
+
+    // La fin de la tâche annulée ne libère pas la garde de la suivante.
+    const second = deferred()
+    assert.equal(start(() => second.promise), true)
+    gate.resolve()
+    await flush()
+    assert.deepEqual(failures, [])
+    assert.equal(launcher.isBusy(), true)
+    assert.equal(signals[1]?.aborted, false)
+    second.resolve()
+    await flush()
+    assert.equal(launcher.isBusy(), false)
+  })
+
+  test('tâche terminée avant sa fin (finish) : plus annulable, garde libérée, sans gêner la suivante', async () => {
+    const launcher = createLauncher()
+    const gate = deferred()
+    const second = deferred()
+    let finish!: () => void
+    let signal!: AbortSignal
+    launcher.start((s, done) => {
+      signal = s
+      finish = done
+
+      return gate.promise
+    }, () => undefined)
+
+    finish()
+    assert.equal(launcher.isBusy(), false)
+    assert.equal(launcher.cancel(), false)
+    assert.equal(signal.aborted, false)
+    launcher.start(() => second.promise, () => undefined)
+    finish()
+    gate.resolve()
+    await flush()
+    assert.equal(launcher.isBusy(), true)
+    second.resolve()
+    await flush()
     assert.equal(launcher.isBusy(), false)
   })
 
