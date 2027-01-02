@@ -12,12 +12,12 @@ import {
   gitOperation,
   isFixSubject,
   isGitCommit,
-  isPrCreate,
   isReviewAgent,
   isReviewComment,
   isReviewSkill,
   isReviewSlash,
   isTestCommand,
+  prCreateCount,
   prCreateOutcome,
   prFromGitOp,
   prNumberArg,
@@ -222,7 +222,7 @@ export function commitShaFromOutput(text: string, subject: string | null): strin
 }
 
 type Pending =
-  | { kind: 'pr'; title: string | null; ts: string | null; seq: number; branch: string | null }
+  | { kind: 'pr'; title: string | null; creates: number; ts: string | null; seq: number; branch: string | null }
   | { kind: 'reviewComment'; prNumber: number | null; ts: string | null; seq: number; branch: string | null }
   | { kind: 'commit'; subject: string | null; ts: string | null; seq: number; branch: string | null }
   | { kind: 'test' }
@@ -354,7 +354,8 @@ export async function parseTranscript(filePath: string, pricing: Pricing, cfg: A
         } else if (shell) {
           const command = str(input['command']) ?? ''
           const base = { ts, seq: seqNow(), branch: out.gitBranch }
-          if (isPrCreate(cfg, command, shell)) pending.set(toolId, { kind: 'pr', title: prTitle(command), ...base })
+          const creates = prCreateCount(cfg, command, shell)
+          if (creates > 0) pending.set(toolId, { kind: 'pr', title: prTitle(command), creates, ...base })
           else if (isReviewComment(cfg, command)) pending.set(toolId, { kind: 'reviewComment', prNumber: prNumberArg(command), ...base })
           else if (isGitCommit(command)) pending.set(toolId, { kind: 'commit', subject: cleanTitle(commitSubject(command, shell)), ...base })
           else if (isTestCommand(cfg, command)) pending.set(toolId, { kind: 'test' })
@@ -401,13 +402,13 @@ export async function parseTranscript(filePath: string, pricing: Pricing, cfg: A
           if (isError) testFailedSinceCommit = true
           continue
         }
-        if (p.kind === 'pr' || (p.kind !== 'reviewComment' && opPr?.action === 'created')) {
-          const outcome = prCreateOutcome(cfg, isError, text, op)
-          if (!outcome.ok) continue // création échouée : pas comptée
+        // Le signal « created » de Claude Code ne suffit pas : il l'envoie aussi pour une recherche qui cite « gh pr create ».
+        if (p.kind === 'pr') {
+          const outcome = prCreateOutcome(cfg, isError, text, op, p.creates)
+          if (!outcome.ok) continue // création échouée ou PR ignorée : pas comptée
           const pr: PrInfo | null = outcome.pr
           const ref = pr?.number != null ? `pr:#${pr.number}` : pr?.url ? `pr:${pr.url}` : `pr:${out.sessionId}:${toolId}`
-          const title = p.kind === 'pr' ? p.title : null
-          addEvent({ type: 'pr', timestamp: p.ts ?? ts, ref, title: title ?? (pr?.number != null ? `#${pr.number}` : null), confidence: pr ? 'certain' : 'probable', reqSeq: p.seq, branch: p.branch, prNumber: pr?.number ?? null, prUrl: pr?.url ?? null, commitSha: null })
+          addEvent({ type: 'pr', timestamp: p.ts ?? ts, ref, title: p.title ?? (pr?.number != null ? `#${pr.number}` : null), confidence: pr ? 'certain' : 'probable', reqSeq: p.seq, branch: p.branch, prNumber: pr?.number ?? null, prUrl: pr?.url ?? null, commitSha: null })
           continue
         }
         if (p.kind === 'reviewComment') {

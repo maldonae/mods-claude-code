@@ -10,19 +10,20 @@
 
 pr_create:
   # Commande Bash ou PowerShell qui crée une PR/MR. Un résultat en erreur n'est pas compté.
-  # Claude Code renseigne aussi toolUseResult.gitOperation.pr (action « created ») :
-  # ce signal est pris en compte même si la commande ne correspond à aucun motif.
+  # Claude Code signale aussi les créations (toolUseResult.gitOperation.pr, action « created »), mais parfois à tort :
+  # ce signal ne compte que si la commande correspond à un motif.
   # Un texte n'est pas une sous-chaîne : il doit reprendre la commande depuis son premier mot. « gh pr create » reconnaît
-  # « cd x && gh pr create --fill », pas « gh -R org/depot pr create » ; « pr create » ne reconnaît aucune des deux.
-  # Une regex est cherchée dans chaque commande, sans le contenu des guillemets : /\bgh\b.*\bpr create\b/i reconnaît les deux.
+  # « cd x && gh pr create --fill » et « gh -R org/depot pr create » ; « pr create » ne reconnaît aucune des deux.
+  # Une regex est cherchée dans chaque commande, sans le contenu des guillemets.
   # --help, --dry-run et --web ignorés.
   commands:
     - gh pr create
+    - gh pr new
     - glab mr create
+    - glab mr new
     - hub pull-request
   # Sans URL de PR dans la sortie, ces marqueurs signalent un échec.
-  # Après un message « already exists » de gh, GitHub ou glab, aucune URL de la sortie n'est comptée : une PR ne l'est
-  # que si Claude Code signale sa création.
+  # Après un message « already exists » de gh, GitHub ou glab, une PR n'est comptée que si la commande en créait plusieurs.
   failure_markers:
     - already exists
     - "error:"
@@ -30,6 +31,10 @@ pr_create:
     - could not
     - "GraphQL:"
     - "pull request create failed"
+  # PR à ne jamais compter : URL complète, une par ligne. Elles sont retirées au prochain import, et ne reviennent pas.
+  # Exemple :
+  # ignore_urls:
+  #   - https://github.com/org/depot/pull/3
 
 review:
   # Outil Skill : nom de la compétence invoquée (ex. « code-review », « code-review:code-review »).
