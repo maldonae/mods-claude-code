@@ -77,6 +77,8 @@ const engine = (
     replies?: (string | null)[]
     // Le fork attend cette promesse : une rédaction qui reste en cours, sans attente réelle.
     gate?: Promise<void>
+    // L'écriture de la fiche attend cette promesse, une fois le fichier créé.
+    writeGate?: Promise<void>
     taken?: string[]
     stored?: Record<string, unknown>
     fail?: { register?: boolean; get?: boolean; set?: boolean }
@@ -118,10 +120,11 @@ const engine = (
   })
   on('session.measure', async (_$, e) => ({ changed: e.changed }))
   on('fs.exists', (_$, e) => ({ value: disk.has(rel(e.path)) }) as never)
-  on('fs.write', (_$, e) => {
+  on('fs.write', async (_$, e) => {
     if (disk.has(rel(e.path))) throw new Error(`écrasement interdit : ${e.path}`)
     disk.set(rel(e.path), e.text)
     calls.order.push('write')
+    if (opts.writeGate) await opts.writeGate
     return { value: undefined } as never
   })
   on('model.fork', async (_$, e) => {
@@ -305,6 +308,91 @@ test('écriture en cours : /relay maintenant ne rouvre pas la confirmation ni un
   expect(calls.order).toEqual(['write', 'copy', 'log', 'log'])
   expect(calls.copies).toEqual([`Lis ${FIRST} puis reprends à la prochaine étape.`])
   expect((await ui.find({ type: 'Text', text: /✓/ }))?.text).toContain(FIRST)
+  await ui.unmount()
+})
+
+const latch = (): { promise: Promise<void>; release: () => void } => {
+  let release!: () => void
+  const promise = new Promise<void>(done => {
+    release = done
+  })
+
+  return { promise, release }
+}
+
+for (const how of ['/relay', 'bouton Annuler'] as const) {
+  test(`annulation pendant la rédaction (${how}) : ni fiche, ni copie, ni alerte en pause`, async ($, on) => {
+    const gate = latch()
+    const { disk, calls, clock } = engine(on, { gate: gate.promise })
+    await $.session.measure(measure(52))
+    await $.command.run(run('maintenant'))
+    const ui = await $.ui.mount({ ...OPEN_BAND, surface: 'terminal' })
+    const pressed = ui.press({ key: 'relay-yes' })
+    await clock.settle()
+    expect(calls.forks).toBe(1)
+
+    if (how === '/relay') {
+      expect(await $.command.run(run(''))).toMatchObject({ text: 'relay désactivé, fiche en cours annulée.' })
+      expect(await $.command.run(run(''))).toMatchObject({ text: 'relay activé.' })
+    } else {
+      await ui.press({ key: 'relay-cancel' })
+      expect(calls.toasts.at(-1)).toBe('relay : fiche annulée')
+    }
+    gate.release()
+    await pressed
+    await clock.settle()
+
+    expect(disk.size).toBe(0)
+    expect(calls.copies).toEqual([])
+    expect(calls.logs).toEqual([])
+    expect(await ui.find({ type: 'Text', text: /✓|échec|rédige/ })).toBeUndefined()
+    // L'alerte au seuil est toujours proposée, et un nouveau relais aboutit.
+    expect(await ui.find({ key: 'relay-later' })).toBeDefined()
+    await ui.press({ key: 'relay-go' })
+    await ui.press({ key: 'relay-yes' })
+    await clock.settle()
+    expect(calls.forks).toBe(2)
+    expect(disk.get(FIRST)).toContain('# Relais')
+    await ui.unmount()
+  })
+}
+
+test('annulation pendant l’écriture du fichier : la fiche reste, son chemin est donné, rien n’est copié', async ($, on) => {
+  const gate = latch()
+  const { disk, calls, clock } = engine(on, { writeGate: gate.promise })
+  await $.command.run(run('maintenant'))
+  const ui = await $.ui.mount({ ...OPEN_BAND, surface: 'terminal' })
+  const pressed = ui.press({ key: 'relay-yes' })
+  await clock.settle()
+  expect(calls.order).toEqual(['write'])
+
+  await $.command.run(run(''))
+  gate.release()
+  await pressed
+  await clock.settle()
+  expect(disk.has(FIRST)).toBe(true)
+  expect(calls.copies).toEqual([])
+  expect(calls.logs).toEqual([`relay › annulé, mais la fiche était déjà écrite : ${FIRST}`])
+  await $.command.run(run(''))
+  expect(await ui.find({ type: 'Text', text: /✓/ })).toBeUndefined()
+  expect(await ui.find({ key: 'relay-go' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('double clic sur Confirmer : une seule fiche, second clic expliqué', async ($, on) => {
+  const gate = latch()
+  const { calls, clock } = engine(on, { gate: gate.promise })
+  await $.command.run(run('maintenant'))
+  const ui = await $.ui.mount({ ...OPEN_BAND, surface: 'terminal' })
+  // Les deux clics partent du même affichage : le second arrive avant le nouveau dessin.
+  const pressed = Promise.all([ui.press({ key: 'relay-yes' }), ui.press({ key: 'relay-yes' })])
+  await clock.settle()
+  expect(calls.forks).toBe(1)
+  expect(calls.toasts).toEqual(['relay : clic ignoré, une fiche est déjà en cours d’écriture'])
+  gate.release()
+  await pressed
+  await clock.settle()
+  expect(calls.copies).toHaveLength(1)
   await ui.unmount()
 })
 

@@ -146,32 +146,46 @@ export const toLogLines = (text: string): string[] => text.split(/\r\n|\r|\n/).f
  * retienne pas la chaîne `ui.press` (budget de 10 s) pendant une tâche longue.
  * Un seul lancement à la fois ; la garde est prise avant tout démarrage asynchrone et libérée à la
  * fin, en réussite comme en échec. Un échec de `onError` est lui-même absorbé : aucun rejet détaché.
+ * `cancel` libère la garde aussitôt : la tâche annulée doit consulter `signal` avant chaque effet,
+ * et son échec éventuel n'est plus signalé.
  */
 export type Launcher = {
   /** Vrai si `task` est lancée ; faux (sans rien lancer) si un lancement est déjà en cours. */
-  start: (task: () => Promise<void>, onError: (err: unknown) => unknown) => boolean
+  start: (task: (signal: AbortSignal) => Promise<void>, onError: (err: unknown) => unknown) => boolean
+  /** Annule le lancement en cours ; faux s'il n'y en a pas. */
+  cancel: () => boolean
   isBusy: () => boolean
 }
 
 export const createLauncher = (): Launcher => {
-  let busy = false
+  let current: AbortController | null = null
 
   return {
-    isBusy: () => busy,
+    isBusy: () => current !== null,
+    cancel: () => {
+      if (!current) return false
+      const stopped = current
+      current = null
+      stopped.abort()
+
+      return true
+    },
     start: (task, onError) => {
-      if (busy) return false
-      busy = true
+      if (current) return false
+      const mine = new AbortController()
+      current = mine
       let running: Promise<void>
       try {
-        running = task()
+        running = task(mine.signal)
       } catch (err) {
         running = Promise.reject(err)
       }
       running
-        .catch(onError)
+        .catch(err => (mine.signal.aborted ? undefined : onError(err)))
         .catch(() => undefined)
         .finally(() => {
-          busy = false
+          // Après une annulation, la garde appartient peut-être déjà au lancement suivant.
+          if (current === mine) current = null
         })
 
       return true

@@ -9,6 +9,8 @@ Mod Claude Code qui aide à **passer le relais** avant que le contexte sature : 
 - Un bouton **Passer le relais** s'affiche au-dessus du prompt, à côté de la jauge.
 - Quand le contexte atteint le seuil (50 % par défaut), la bande le signale et propose le relais ; **Plus tard** masque la proposition.
 - Chaque relais demande une confirmation (**Confirmer** / **Annuler**).
+- Pendant la rédaction, **Annuler** (ou `/relay`, qui désactive le mod) arrête Claude : aucune fiche n'est écrite, rien n'est copié. Si le fichier venait d'être écrit, il reste et son chemin est affiché.
+- Une seule fiche à la fois : un clic en trop est ignoré, avec un message.
 - La fiche est écrite dans `.claude/relay/relay-YYYY-MM-DD-HHMM.md`, avec les sections : objectif global, contraintes permanentes, ce qui est déjà fait, état actuel, décisions importantes, prochaines étapes, blocages éventuels, prompt de reprise.
 - Le prompt de reprise est copié dans le presse-papier et affiché dans le transcript.
 
@@ -16,7 +18,7 @@ Mod Claude Code qui aide à **passer le relais** avant que le contexte sature : 
 
 | Commande | Effet |
 | --- | --- |
-| `/relay` | active ou désactive le mod |
+| `/relay` | active ou désactive le mod ; le désactiver annule la fiche en cours |
 | `/relay seuil 60` | règle le seuil (10–95 %), gardé d'une session à l'autre |
 | `/relay maintenant` | passe le relais tout de suite (avec confirmation) |
 | `/relay statut` | affiche l'état |

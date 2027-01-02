@@ -179,6 +179,38 @@ describe('relay/hooks/relay.ts : createLauncher', () => {
     assert.equal(launcher.isBusy(), false)
   })
 
+  test('annulation : signal déclenché, garde libérée aussitôt, échec tardif ignoré', async () => {
+    const launcher = createLauncher()
+    const gate = deferred()
+    const failures: unknown[] = []
+    const signals: AbortSignal[] = []
+    const start = (task: () => Promise<void>): boolean =>
+      launcher.start(signal => {
+        signals.push(signal)
+
+        return task()
+      }, err => failures.push(err))
+
+    assert.equal(launcher.cancel(), false)
+    assert.equal(start(() => gate.promise.then(() => Promise.reject(new Error('trop tard')))), true)
+    assert.equal(launcher.cancel(), true)
+    assert.equal(launcher.cancel(), false)
+    assert.equal(signals[0]?.aborted, true)
+    assert.equal(launcher.isBusy(), false)
+
+    // La fin de la tâche annulée ne libère pas la garde de la suivante.
+    const second = deferred()
+    assert.equal(start(() => second.promise), true)
+    gate.resolve()
+    await flush()
+    assert.deepEqual(failures, [])
+    assert.equal(launcher.isBusy(), true)
+    assert.equal(signals[1]?.aborted, false)
+    second.resolve()
+    await flush()
+    assert.equal(launcher.isBusy(), false)
+  })
+
   test('onError qui échoue (levée ou rejet) : aucun rejet non traité, garde libérée', async () => {
     const unhandled: unknown[] = []
     const onUnhandled = (reason: unknown): void => {

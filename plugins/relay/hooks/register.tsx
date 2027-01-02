@@ -27,7 +27,7 @@ const outcome = atom({ plugin: 'relay', key: 'outcome' } as const, null as Outco
 const error = atom({ plugin: 'relay', key: 'error' } as const, null as string | null)
 
 const HELP = [
-  '/relay — active ou désactive le mod',
+  '/relay — active ou désactive le mod (annule la fiche en cours)',
   '/relay seuil 60 — seuil de contexte (10–95 %, défaut 50)',
   '/relay maintenant — passer le relais tout de suite (avec confirmation)',
   '/relay statut — état actuel',
@@ -49,40 +49,48 @@ function logLines($: EngineInterface, text: string): void {
   for (const line of toLogLines(text)) $.ui.log(line)
 }
 
-async function fail($: EngineInterface, message: string): Promise<void> {
-  await update($, error, () => message)
-  await update($, phase, () => 'failed')
+async function fail($: EngineInterface, message: string, signal?: AbortSignal): Promise<void> {
+  await update($, error, v => (signal?.aborted ? v : message))
+  await update($, phase, v => (signal?.aborted ? v : 'failed'))
 }
 
 // Claude rédige la fiche sur une copie de la conversation (sans outils) ; le mod l'écrit
-// dans un fichier neuf, jamais par-dessus un fichier existant.
-async function runRelay($: EngineInterface, surface: Surface): Promise<void> {
-  await update($, phase, () => 'writing')
-  await update($, error, () => null)
+// dans un fichier neuf, jamais par-dessus un fichier existant. Après une annulation (`signal`), plus
+// aucun effet : ni fichier, ni copie, ni changement d'état, qui appartient peut-être au relais suivant.
+async function runRelay($: EngineInterface, surface: Surface, signal: AbortSignal): Promise<void> {
+  const set = (next: Phase): Promise<Phase> => update($, phase, v => (signal.aborted ? v : next))
+  await set('writing')
+  await update($, error, v => (signal.aborted ? v : null))
   try {
     const exists = (p: string): Promise<boolean> => $.fs.exists(p)
     const base = baseName(await $.clock.now())
     let path = await freePath(base, exists)
-    const reply = await $.model.fork({ prompt: buildForkPrompt(path) })
+    const reply = await $.model.fork({ prompt: buildForkPrompt(path) }, { signal })
+    if (signal.aborted) return
     if (!reply.isAnswered) {
       const why =
         reply.reason === 'nothing-to-fork' ? 'aucun tour terminé à résumer' : `Claude n’a pas répondu (${reply.reason})`
-      await fail($, why)
+      await fail($, why, signal)
       return
     }
     // Un fichier a pu apparaître pendant la rédaction : on reprend un nom libre.
     if (await exists(path)) path = await freePath(base, exists)
     const sheet = finalize(reply.text, path)
     if (!sheet) {
-      await fail($, 'fiche incomplète, sections manquantes')
+      await fail($, 'fiche incomplète, sections manquantes', signal)
       return
     }
+    if (signal.aborted) return
     await $.fs.write(path, sheet.doc)
     // Une fiche suspecte est écrite pour être relue, mais son prompt n'est pas proposé à coller.
     const isCopyable = sheet.suspect === undefined
     await update($, outcome, () => ({ path, resume: isCopyable ? sheet.resume : '' }))
-    await update($, phase, () => 'done')
-    await update($, isSnoozed, () => true)
+    await set('done')
+    await update($, isSnoozed, v => (signal.aborted ? v : true))
+    if (signal.aborted) {
+      logLines($, `relay › annulé, mais la fiche était déjà écrite : ${path}`)
+      return
+    }
     const note = sheet.masked > 0 ? `\n${sheet.masked} secret(s) remplacé(s) par [masqué].` : ''
     if (!isCopyable) {
       $.ui.toast('relay : formulation suspecte dans la fiche, prompt non copié')
@@ -96,7 +104,7 @@ async function runRelay($: EngineInterface, surface: Surface): Promise<void> {
     const copied = await $.ui.copy({ text: sheet.resume, surface })
     logLines($, `relay › fiche écrite : ${path}${copied.isCopied ? ' (prompt copié)' : ''}${note}\n\n${sheet.resume}`)
   } catch (err) {
-    await fail($, err instanceof Error ? err.message : String(err))
+    await fail($, err instanceof Error ? err.message : String(err), signal)
   }
 }
 
@@ -139,8 +147,10 @@ export const register: Register = on => {
     switch (cmd.kind) {
       case 'toggle': {
         const now = await update($, isEnabled, v => !v)
-        if (!now) await update($, phase, () => 'idle')
-        return { text: now ? 'relay activé.' : 'relay désactivé.' }
+        if (now) return { text: 'relay activé.' }
+        const isCancelled = launcher.cancel()
+        await update($, phase, () => 'idle')
+        return { text: isCancelled ? 'relay désactivé, fiche en cours annulée.' : 'relay désactivé.' }
       }
       case 'threshold': {
         if (cmd.value === undefined) return { text: 'Seuil illisible. Exemple : /relay seuil 60' }
@@ -185,13 +195,20 @@ export const register: Register = on => {
     const percent = await read($, contextPercent)
     const surface = e.surface
     const toIdle = () => update($, phase, () => 'idle')
-    const ask = () => update($, phase, () => 'confirm')
+    // Clic parti d'un affichage périmé : la bande de la fiche en cours reste en place.
+    const ignored = (): void => $.ui.toast('relay : clic ignoré, une fiche est déjà en cours d’écriture')
+    const ask = () => (launcher.isBusy() ? ignored() : update($, phase, () => 'confirm'))
+    const cancel = () => {
+      if (launcher.cancel()) $.ui.toast('relay : fiche annulée')
+      return toIdle()
+    }
     // Retour synchrone : la chaîne ui.press ne dépend pas de la durée du fork ; les erreurs vont à fail.
     const confirm = (): void => {
-      launcher.start(
-        () => runRelay($, surface),
+      const isStarted = launcher.start(
+        signal => runRelay($, surface, signal),
         err => fail($, err instanceof Error ? err.message : String(err)),
       )
+      if (!isStarted) ignored()
     }
     const close = (
       <Button key="relay-close" label="×" plain dimColor role="dismiss" onPress={toIdle} />
@@ -203,11 +220,16 @@ export const register: Register = on => {
         <Box key="relay" flexDirection="row">
           <Text color="warning">relay › Écrire une fiche de relais dans {RELAY_DIR}/ ? </Text>
           <Button key="relay-yes" label="Confirmer" variant="primary" onPress={confirm} />
-          <Button key="relay-no" label="Annuler" onPress={toIdle} />
+          <Button key="relay-no" label="Annuler" onPress={cancel} />
         </Box>
       )
     } else if (current === 'writing') {
-      mine = <Text key="relay" dimColor>relay › Claude rédige la fiche de relais…</Text>
+      mine = (
+        <Box key="relay" flexDirection="row">
+          <Text dimColor>relay › Claude rédige la fiche de relais… </Text>
+          <Button key="relay-cancel" label="Annuler" onPress={cancel} />
+        </Box>
+      )
     } else if (current === 'done') {
       const last = await read($, outcome)
       mine = (
