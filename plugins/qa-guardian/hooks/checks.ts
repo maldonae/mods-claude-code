@@ -154,7 +154,8 @@ export function worst(findings: readonly Finding[]): Report['level'] {
 export type Shell = 'Bash' | 'PowerShell'
 
 /** `nested` : textes entre guillemets ou `$(…)`, qui peuvent contenir eux-mêmes une commande (`bash -c "…"`). */
-type Word = { text: string; nested: string[] }
+/** `hasCode` : contient `$(…)` ou des accents graves, exécutés quelle que soit la commande. */
+type Word = { text: string; nested: string[]; hasCode: boolean }
 /** Une commande simple, ou le début / la fin d'un sous-shell. */
 type Item = Word[] | '(' | ')'
 /** Texte donné en entrée à une commande ; `isDocument` : rien n'indique qu'il soit exécuté. */
@@ -281,8 +282,9 @@ function tokenize(command: string, shell: Shell): Tokens {
   let isOpen = false
   let i = 0
 
-  const add = (text: string, nested?: string): void => {
-    word ??= { text: '', nested: [] }
+  const add = (text: string, nested?: string, hasCode = false): void => {
+    word ??= { text: '', nested: [], hasCode: false }
+    word.hasCode ||= hasCode
     word.text += text
     if (nested !== undefined) word.nested.push(nested)
   }
@@ -308,7 +310,7 @@ function tokenize(command: string, shell: Shell): Tokens {
   const addBlock = (end: number, skip: number): void => {
     isOpen ||= end < 0
     const stop = end < 0 ? s.length : end
-    add(s.slice(i, stop + 1), s.slice(i + skip, stop))
+    add(s.slice(i, stop + 1), s.slice(i + skip, stop), true)
     i = stop + 1
   }
   // PowerShell : `-m (…)` est une valeur, `if (…)` une condition suivie d'autres commandes.
@@ -339,7 +341,7 @@ function tokenize(command: string, shell: Shell): Tokens {
       }
     } else if (c === '"' || c === "'") {
       const r = readQuoted(s, i, textSoFar() ?? '', shell)
-      add(r.text, r.text)
+      add(r.text, r.text, c === '"' && /\$\(|`/.test(s.slice(i, r.next)))
       isOpen ||= r.isOpen
       i = r.next
     } else if (c === '$' && following === '(') {
@@ -513,7 +515,31 @@ function commitArgs(args: readonly string[]): CommitArgs {
   return { isAll, hasPaths }
 }
 
-type State = { cwd: Cwd; hasStaged: boolean }
+/** `isRun` : le texte analysé vient d'une ligne qui peut exécuter ce qu'elle affiche ou écrit. */
+type State = { cwd: Cwd; hasStaged: boolean; isRun: boolean }
+
+// Commandes dont les arguments sont du texte : `sed 's/a/git commit/' f.md` ne committe rien.
+const TEXT_ONLY = /^(sed|grep|egrep|fgrep|rg|echo|printf)$/
+// Commandes qui n'exécutent pas ce qu'elles lisent ou écrivent.
+const HARMLESS =
+  /^(sed|grep|egrep|fgrep|rg|echo|printf|cat|head|tail|wc|sort|uniq|cut|tr|tee|diff|ls|pwd|cd|pushd|popd|mkdir|touch|cp|mv|rm|chmod|date|sleep|test|\[|\[\[|true|false|:|exit|fi|done|git|gh)$/
+
+/** Nom de la commande, après les mots-clés et les affectations (`if A=1 grep …`) ; `undefined` s'il n'y en a pas. */
+const commandName = (words: readonly Word[]): string | undefined =>
+  words.find(w => !KEYWORD.test(w.text) && !/^\w+=/.test(w.text))?.text
+
+/**
+ * La ligne peut-elle exécuter un texte affiché ou écrit par une de ses commandes (`echo … | sh`, `time ./script`) ?
+ * Dans le doute (commande inconnue, `$(…)`), oui.
+ */
+function canRunText(items: readonly Item[]): boolean {
+  return items.some(item => {
+    if (typeof item === 'string') return false
+    if (item.some(w => w.hasCode)) return true
+    const name = commandName(item)
+    return name !== undefined && !HARMLESS.test(name)
+  })
+}
 
 function intentOf(call: GitCall, state: State): CommitIntent {
   if (call.sub !== 'commit') {
@@ -534,11 +560,12 @@ function intentOf(call: GitCall, state: State): CommitIntent {
 function findCommit({ items, bodies }: Tokens, shell: Shell, state: State, size: number): CommitIntent {
   const pushed: Cwd[] = []
   const subshells: Cwd[] = []
+  const isRun = state.isRun || canRunText(items)
   // Commit trouvé dans un texte (`bash -c "…"`) : ne sert que si la ligne n'en contient pas un vrai.
   let inText: CommitIntent = null
   const search = (text: string, isDocument = false): void => {
     if (text.length >= size || !/\bgit\b/i.test(text)) return
-    const inner: State = { ...state }
+    const inner: State = { ...state, isRun }
     const found = findCommit(tokenize(text, shell), shell, inner, text.length)
     // Un heredoc est souvent un document qui cite un commit : illisible, on vérifie l'index plutôt que de refuser.
     inText ??= isDocument && found && 'unclear' in found ? { scope: 'staged' } : found
@@ -574,6 +601,7 @@ function findCommit({ items, bodies }: Tokens, shell: Shell, state: State, size:
         if (STAGES.has(call.sub)) state.hasStaged = true
       }
     }
+    if (shell === 'Bash' && !isRun && TEXT_ONLY.test(commandName(item) ?? '')) continue
     for (const word of item) for (const text of word.nested) search(text)
   }
   for (const { text, isDocument } of bodies) search(text, isDocument)
@@ -590,7 +618,7 @@ export function commitIntent(command: string, shell: Shell = 'Bash'): CommitInte
   if (tokens.isOpen) {
     return /\bgit\b[\s\S]*\bcommit\b/i.test(command) ? { unclear: 'guillemet ou parenthèse jamais fermé' } : null
   }
-  return findCommit(tokens, shell, { cwd: undefined, hasStaged: false }, command.length)
+  return findCommit(tokens, shell, { cwd: undefined, hasStaged: false, isRun: false }, command.length)
 }
 
 export function unclearText(why: string): string {

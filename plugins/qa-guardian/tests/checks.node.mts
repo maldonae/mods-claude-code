@@ -263,6 +263,48 @@ describe('qa-guardian/hooks/checks.ts', () => {
     assert.deepEqual(commitIntent("cat > d.md <<'EOF'\ncd mon dossier\ngit commit -m x\nEOF"), { scope: 'staged' })
   })
 
+  test('commitIntent : un texte donné à sed, grep, echo… n\'est pas un commit', () => {
+    for (const command of [
+      "sed -i 's/a/via Bash : `git -c user.name=\"E M\" commit` ok/' f.md",
+      "R=C:/x\ngit -C $R log\nsed -i 's/a/cd - ; git commit -m x/' f.md",
+      "grep -n 'git commit' f.md | head",
+      'echo "lance git commit" >> f.md',
+      `if true; then printf '%s' "git com"'mit'; fi`,
+      "cd D:/p && A=1 grep -c 'git commit' f.md | sort | tail -3",
+    ]) {
+      assert.equal(commitIntent(command), null, command)
+    }
+    // Un vrai commit sur la même ligne reste vu.
+    assert.deepEqual(commitIntent("sed -i 's/a/git commit/' f.md && git commit -am x"), { scope: 'all' })
+  })
+
+  test('commitIntent : un texte cité puis exécuté reste un commit', () => {
+    for (const command of [
+      "echo 'git commit -am x' | sh",
+      "echo 'git commit -am x' | sudo bash -s",
+      "echo 'git commit -am x' | \"bash\"",
+      "echo 'git commit -am x' | $SHELL",
+      "echo 'git commit -am x' > s.sh; . s.sh",
+      "echo 'git commit -am x' > s && ./s",
+      "echo 'git commit -am x' > s; if A=1 ./s; then ls; fi",
+      `eval "$(echo 'git commit -am x')"`,
+      "echo 'git commit -am x' > s; out=$(bash s)",
+      `echo 'git commit -am x' > s; echo "r: $(./s)"`,
+      "echo 'git commit -am x' > s && chmod +x s && timeout 60 ./s",
+      "echo 'git commit -am x' > s && time ./s",
+      `echo 'git commit -am x' | sudo "bash"`,
+      "echo 'git commit -am x' | env $SHELL",
+      "echo 'git commit -am x' | outil-inconnu",
+      `bash -c "$(echo 'git commit -am x')"`,
+      "$(echo 'git commit -am x')",
+      'echo "$(git commit -am x)"',
+      'echo "`git commit -am x`"',
+      "echo 'a'$(git commit -am x)",
+    ]) {
+      assert.deepEqual(commitIntent(command), { scope: 'all' }, command)
+    }
+  })
+
   test('commitIntent : un # au milieu d\'un mot ne commence pas un commentaire', () => {
     for (const before of ['echo $(date)#1', 'echo ${x}#', 'echo \\ #', 'echo "a"#', 'echo $(echo \\ #)', 'echo $(echo $(a)#)']) {
       assert.deepEqual(commitIntent(`${before}; git commit -am x`), { scope: 'all' }, before)
